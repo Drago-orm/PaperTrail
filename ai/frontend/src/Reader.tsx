@@ -19,9 +19,9 @@ export default function Reader({ documentId, selected: supplied, fitWidth = fals
   const [busy, setBusy] = useState(true)
   const stage = useRef<HTMLDivElement>(null)
   const scrollArea = useRef<HTMLDivElement>(null)
-  const [renderedId, setRenderedId] = useState('')
-  const activity = useReadingDay(renderedId, scrollArea)
+  const [rendered, setRendered] = useState<{ id: string; page: number } | null>(null)
   const total = pdf?.numPages ?? 0
+  const activity = useReadingDay(documentId, rendered?.id === documentId ? rendered.page : 0, total, scrollArea)
   const bound = (page: number) => Math.max(1, Math.min(total, Math.trunc(page)))
   const pageNumber = bound(location.page)
   const selected = location.selected
@@ -56,7 +56,7 @@ export default function Reader({ documentId, selected: supplied, fitWidth = fals
   }, [scale])
   useEffect(() => {
     let active = true
-    setRenderedId('')
+    setRendered(null)
     setPdf(null); setError(''); setBusy(true); setLocation({ page: 1, selected: null }); setRotation(0); setPageDraft(null)
     let task: import('pdfjs-dist').PDFDocumentLoadingTask | undefined
     void import('pdfjs-dist').then(async ({ getDocument, GlobalWorkerOptions }) => {
@@ -97,7 +97,7 @@ export default function Reader({ documentId, selected: supplied, fitWidth = fals
         render = page.render({ canvas, viewport, transform: [ratio, 0, 0, ratio, 0, 0] })
         await render.promise
         if (cancelled) return
-        setRenderedId(documentId)
+        setRendered({ id: documentId, page: pageNumber })
         if (selected?.physical_page === pageNumber) {
           if (Math.abs(selected.page_width - base.width) > 1 || Math.abs(selected.page_height - base.height) > 1) {
             throw new Error('证据页面尺寸与原文不一致，未显示高亮')

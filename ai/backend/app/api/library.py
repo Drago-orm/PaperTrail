@@ -1,6 +1,7 @@
 import json
 from collections import defaultdict
 from datetime import date, timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -76,16 +77,30 @@ def library_router(settings: Settings) -> APIRouter:
         with db.transaction(settings.db_path, write=False) as conn:
             return library_entries(conn, clauses, parameters)
 
+    @router.get('/api/papers/{paper_id}', response_model=LibraryPaper)
+    def read_paper(paper_id: UUID):
+        with db.transaction(settings.db_path, write=False) as conn:
+            rows = library_entries(conn, ('id=?', LIBRARY_ENTRY), (str(paper_id),))
+        if not rows:
+            raise HTTPException(404, '文献不存在或已合并')
+        return rows[0]
+
     @router.put('/api/documents/{document_id}/reading-day')
-    def record_reading(document_id: UUID):
+    def record_reading(document_id: UUID, progress: Literal['reading', 'read'] | None = None):
         today = local_day().isoformat()
         with db.transaction(settings.db_path) as conn:
-            doc = conn.execute('SELECT paper_id FROM documents WHERE id=?', (str(document_id),)).fetchone()
+            doc = conn.execute('''SELECT d.paper_id, o.library_id FROM documents d
+                JOIN paper_owners o ON o.original_id=d.paper_id WHERE d.id=?''', (str(document_id),)).fetchone()
             if doc is None:
                 raise HTTPException(404, '文档不存在')
             conn.execute('''INSERT INTO reading_days(read_on,paper_id) VALUES (?,?)
                             ON CONFLICT(read_on,paper_id) DO NOTHING''', (today, doc['paper_id']))
-        return {'date': today}
+            if progress:
+                conn.execute("""UPDATE papers SET reading_status=? WHERE id=? AND removed=0
+                    AND (reading_status='unread' OR (reading_status='reading' AND ?='read'))""",
+                    (progress, doc['library_id'], progress))
+            status = conn.execute('SELECT reading_status FROM papers WHERE id=?', (doc['library_id'],)).fetchone()[0]
+        return {'date': today, 'paper_id': doc['library_id'], 'reading_status': status}
 
     @router.get('/api/reading-activity')
     def reading_activity() -> ReadingActivity:

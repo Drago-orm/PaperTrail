@@ -87,9 +87,17 @@ try {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(value)});
       e.dispatchEvent(new Event('input',{bubbles:true}));})()`)
   }
+  async function returnToLibrary() {
+    await evaluate("location.hash='library'")
+    await wait("!document.querySelector('section[aria-label=文献库]').hidden", 'library did not open')
+  }
   async function choose(title, id) {
+    await returnToLibrary()
     await wait(`[...document.querySelectorAll('.paper-list button')].some(e=>e.textContent===${JSON.stringify(title)})`, 'fixture missing from library')
     await click(title, '.paper-list')
+    await wait("location.hash.startsWith('#workbench/') && !document.querySelector('section[aria-label=研读工作台]').hidden",
+      'workbench did not open')
+    assert.ok(await evaluate("document.querySelector('section[aria-label=文献库]').hidden"))
     await selectDocument(id)
     await evaluate(`document.querySelector('.reading-metadata').open=true`)
   }
@@ -129,21 +137,25 @@ try {
   await wait("document.querySelector('.pdf-reader [role=alert]')", 'missing PDF did not fail')
   assert.equal(await evaluate(todayCount), '0', 'failed PDF counted')
   await choose('Smoke Replay', fixtures.replay.id)
-  await wait(todayCount + "==='1'", 'rendered PDF not counted')
+  const status = "document.querySelector('[aria-label=阅读状态]').value"
+  await wait(status + "==='reading'", 'first rendered page did not mark the paper as reading')
   await click('旋转 90°', '.reading-source')
   await click('下一页', '.reading-source')
+  await wait(status + "==='read'", 'seeing all pages did not mark the paper as read')
   const select = (label, value) => evaluate(`(()=>{
     const s=document.querySelector('[aria-label="${label}"]');s.value=${JSON.stringify(value)};
     s.dispatchEvent(new Event('change',{bubbles:true}))})()`)
-  await select('阅读状态', 'reading')
-  await wait("document.querySelector('.paper-status.reading')", 'reading status did not save')
+  await returnToLibrary()
+  await wait(todayCount + "==='1'", 'rendered PDF not counted')
   await evaluate("document.querySelector('.daily-bars .is-today').click()")
   const onePaper = "document.querySelectorAll('.library-paper-list li').length===1 && document.querySelector('.paper-title').textContent==='Smoke Replay'"
   await wait(onePaper, 'day filter selected wrong papers')
-  await evaluate("document.querySelector('.status-legend button:nth-child(2)').click()")
-  await wait(`document.querySelector('[aria-label="阅读状态筛选"]').value==='reading' && ${onePaper}`, 'reading status filter failed')
+  await evaluate("document.querySelector('.status-legend button:first-child').click()")
+  await wait(`document.querySelector('[aria-label="阅读状态筛选"]').value==='read' && ${onePaper}`, 'reading status filter failed')
   await evaluate("document.querySelector('.status-ring').click()")
   await wait("document.querySelectorAll('.library-paper-list li').length===5", 'clear filter failed')
+  await evaluate("location.hash='workbench'")
+  await wait("!document.querySelector('section[aria-label=研读工作台]').hidden", 'workbench did not reopen')
   await click('完整流程', '.research-actions')
   await wait("document.querySelector('[aria-label=流程兴趣]')", 'research workflow options missing')
   await click('文章 Idea', '.research-actions')
@@ -154,11 +166,10 @@ try {
   await wait("document.querySelector('.verification-summary')?.textContent.includes('9 项')", 'replay notes not rendered')
   await evaluate("document.querySelector('.verification-summary button').click()")
   assert.ok(await evaluate("document.activeElement.matches('.note-item')"), 'verification item did not receive focus')
-  assert.equal(await evaluate(todayCount), '1')
-  assert.equal(requests.filter(r => r.method === 'PUT' && r.url.endsWith('/reading-day')).length, 1)
+  assert.equal(requests.filter(r => r.method === 'PUT' && r.url.includes('/reading-day?')).length, 2)
   await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, deviceScaleFactor: 1, mobile: false })
   await wait('document.documentElement.scrollWidth<=document.documentElement.clientWidth', 'overflow on narrow screen')
-  console.log('R04 daily count, date/status filters, 320px layout, replay polling and verification summary passed')
+  console.log('R04 workbench route, automatic reading status, daily count, filters and replay passed')
   await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false })
   await openLibrary()
   await wait(todayCount + "==='1'", 'reading count did not survive reload')
@@ -270,6 +281,11 @@ try {
   assert.ok(await evaluate(`document.documentElement.scrollWidth<=innerWidth`))
   assert.ok(await evaluate(`document.querySelector('.reading-source').getBoundingClientRect().top>=document.querySelector('.sidebar').getBoundingClientRect().bottom-2`))
   console.log('R02 GET HTTP 200: desktop and narrow highlight page 2; footer works after scroll and manual return starts at top')
+
+  operation = 'R05 direct workbench link'
+  await call('Page.navigate', { url: frontend + '/?workbench-smoke=1#workbench/' + fixtures.old.paper_id })
+  await wait("document.querySelector('.reading-header h2')?.textContent==='Smoke Old Paper'", 'direct link failed')
+  assert.ok(await evaluate("document.querySelector('section[aria-label=文献库]').hidden"))
 } catch (error) {
   console.error(operation + ': ' + error.message)
   process.exitCode = 1

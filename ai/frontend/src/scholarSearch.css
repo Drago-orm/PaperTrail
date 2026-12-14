@@ -1,0 +1,8 @@
+.scholar-search form { margin-bottom: 8px; }
+.scholar-search form input { max-width: 700px; min-height: 42px; }
+.scholar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.scholar-actions button { margin-left: 0; }
+.scholar-results-header { margin-top: 24px; }
+.scholar-results { list-style: none; padding: 0; margin: 12px 0; }
+.scholar-results li { padding: 14px 0; border-top: 1px solid var(--border); }
+.scholar-results li p { margin-top: 3px; }

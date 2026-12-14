@@ -75,7 +75,7 @@
 .verification-summary i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
 .verification-summary button { margin: 2px; padding: 3px 6px; color: var(--ink); font-size: 12px; }
 @media (max-width: 760px) {
-  .reading-header, .reading-workbench, .reading-source { scroll-margin-top: 126px; }
+  .reading-header, .reading-workbench, .reading-source { scroll-margin-top: 166px; }
   .reading-header > label { width: 100%; }
   .pdf-page-nav { gap: 4px; }
   .pdf-page-nav button { padding: 6px; margin: 0; }

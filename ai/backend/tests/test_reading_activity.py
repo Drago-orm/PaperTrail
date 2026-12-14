@@ -88,3 +88,16 @@ def test_activity_and_filters_follow_merge_visibility_and_undo(tmp_path):
         verify({left})
         assert client.post(f"/api/merges/{event['id']}/undo").status_code == 200
         verify({left, right})
+
+
+def test_reader_promotes_library_status_and_reopening_does_not_downgrade_it(tmp_path):
+    with TestClient(create_app(Settings(data_dir=tmp_path))) as client:
+        doc, _ = upload(client, 'Paper with reading progress', title='Progress')
+        paper_path = '/api/papers/' + doc['paper_id']
+        log_path = f"/api/documents/{doc['id']}/reading-day"
+        assert client.get(paper_path).json()['reading_status'] == 'unread'
+        for progress, expected in [('reading', 'reading'), ('read', 'read'), ('reading', 'read')]:
+            saved = client.put(log_path, params={'progress': progress})
+            assert saved.json()['reading_status'] == expected
+            assert client.get(paper_path).json()['reading_status'] == expected
+        assert activity(client)['daily'][-1]['count'] == 1

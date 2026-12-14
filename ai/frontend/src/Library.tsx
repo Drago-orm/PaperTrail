@@ -6,7 +6,7 @@ import Bibliography from './Bibliography'
 import ReadingOverview from './ReadingOverview'
 import LibraryFilters, { emptyFilters } from './LibraryFilters'
 import { activityChanged, statusLabels } from './readingActivity'
-import { errorMessage, lines, metadataFields, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
+import { errorMessage, getPaper, lines, metadataFields, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
 
 const statuses: Record<string, string> = statusLabels
 type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; doi: string; year: string }
@@ -14,7 +14,7 @@ const toDraft = (paper:Paper):Draft=>({title:paper.title,authors:paper.authors.j
   keywords:paper.keywords.join('\n'),tags:paper.tags.join('\n'),doi:paper.doi,year:paper.year===null?'':String(paper.year)})
 const metadataLabels = { title: '题目', authors: '作者', keywords: '关键词' }
 
-export default function Library({ active }: { active: boolean }) {
+export default function Library({ active, workbench, targetId }: { active: boolean; workbench: boolean; targetId: string }) {
   const [filters, setFilters] = useState(emptyFilters)
   const [removed, setRemoved] = useState(false)
   const [items, setItems] = useState<Paper[]>([])
@@ -23,7 +23,7 @@ export default function Library({ active }: { active: boolean }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [refresh, setRefresh] = useState(0)
-  const [dayRefresh, setDayRefresh] = useState(0)
+  const [selectionError, setSelectionError] = useState('')
   const [statusError, setStatusError] = useState('')
   const [selected, setSelected] = useState<Paper | null>(null)
   const [{draft, filled}, setEditor] = useState<{draft: Draft | null; filled: MetadataField[]}>({draft:null, filled:[]})
@@ -44,16 +44,6 @@ export default function Library({ active }: { active: boolean }) {
     && !localMetadata?.candidates[field]?.some(item => item.status === 'ready'))
   const [focused, setFocused] = useState(false)
   const sourcePane = useRef<HTMLElement>(null)
-  const workbenchHeader = useRef<HTMLElement>(null)
-  const enterWorkbench = useRef(false)
-
-  useLayoutEffect(() => {
-    const target = workbenchHeader.current
-    if (!enterWorkbench.current || !target) return
-    enterWorkbench.current = false
-    target.scrollIntoView({ block: 'start' })
-  })
-
   useLayoutEffect(() => {
     setAiBusy(false)
     return () => { aiRequest.current?.abort(); aiRequest.current = null }
@@ -66,11 +56,29 @@ export default function Library({ active }: { active: boolean }) {
   }
 
   useEffect(() => {
-    if (!filters.read_on) return
-    const reload = () => setDayRefresh(value => value + 1)
-    window.addEventListener(activityChanged, reload)
-    return () => window.removeEventListener(activityChanged, reload)
-  }, [filters.read_on])
+    const updated = (event: Event) => {
+      const { paper_id, reading_status } = (event as CustomEvent<{ paper_id: string; reading_status: string }>).detail
+      setSelected(paper => {
+        if (!paper || paper.id !== paper_id || paper.reading_status === 'read') return paper
+        return { ...paper, reading_status }
+      })
+      setRefresh(value => value + 1)
+    }
+    window.addEventListener(activityChanged, updated)
+    return () => window.removeEventListener(activityChanged, updated)
+  }, [])
+
+  useEffect(() => {
+    if (!workbench || !targetId || targetId === selected?.id) return
+    const controller = new AbortController()
+    setSelectionError('')
+    void getPaper(targetId, controller.signal).then(paper => {
+      if (!controller.signal.aborted) applySelection(paper)
+    }).catch(error => {
+      if (!controller.signal.aborted) setSelectionError(errorMessage(error))
+    })
+    return () => controller.abort()
+  }, [workbench, targetId, selected?.id])
 
   useEffect(() => {
     if (!active) return
@@ -85,7 +93,7 @@ export default function Library({ active }: { active: boolean }) {
         .finally(() => { if (!signal.aborted) setLoading(false) })
     }, Object.values(filters).some(Boolean) ? 160 : 0)
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [active, filters, removed, refresh, dayRefresh])
+  }, [active, filters, removed, refresh])
 
   useEffect(() => {
     let active = true
@@ -106,14 +114,18 @@ export default function Library({ active }: { active: boolean }) {
     finally { setBusy(false) }
   }
 
-  function choose(paper: Paper, attachmentId = paper.documents[0]?.id ?? '') {
-    enterWorkbench.current = true
+  function applySelection(paper: Paper, attachmentId = paper.documents[0]?.id ?? '') {
     setSelected(paper)
     setStatusError('')
     setEvidence(null)
     setEditor({ draft: toDraft(paper), filled: [] })
     setDocumentId(attachmentId)
     setNotice('')
+  }
+
+  function choose(paper: Paper, attachmentId?: string) {
+    applySelection(paper, attachmentId)
+    window.location.hash = 'workbench/' + paper.id
   }
 
   async function upload(file: File) {
@@ -227,7 +239,11 @@ export default function Library({ active }: { active: boolean }) {
     const fresh = owner ?? other.find(p=>p.documents.some(d=>d.id===documentId)) ?? all.find(p=>p.id===selected?.id)
     setRefresh(v => v + 1)
     if(fresh&&fresh.removed!==removed)setRemoved(fresh.removed)
-    if(fresh){setSelected(fresh);setDraft(toDraft(fresh));if(!documentId)setDocumentId(fresh.documents[0]?.id??'')}
+    if (fresh) {
+      setSelected(fresh); setDraft(toDraft(fresh))
+      if (!documentId) setDocumentId(fresh.documents[0]?.id ?? '')
+      if (fresh.id !== selected?.id) window.location.hash = 'workbench/' + fresh.id
+    }
     else{setSelected(null);setDraft(null);setDocumentId('')}
   }
 
@@ -252,7 +268,8 @@ export default function Library({ active }: { active: boolean }) {
     setFilters({ ...emptyFilters })
   }
 
-  return <section aria-label="文献库">
+  return <>
+    <section aria-label="文献库" hidden={!active}>
     <header className="page-header">
       <h1>文献库</h1>
       <label className="upload-button">
@@ -297,13 +314,22 @@ export default function Library({ active }: { active: boolean }) {
           <span className={'paper-status ' + paper.reading_status}>{statuses[paper.reading_status]}</span>
           <button className="paper-action" disabled={busy} onClick={() => void changeVisibility(paper)}>{paper.removed ? '恢复' : '移除'}</button>
         </li>)}</ul>}
-      {selected && draft && <div className="paper-detail">
-        <header ref={workbenchHeader} className="reading-header">
+    </div>
+    </section>
+    <section aria-label="研读工作台" hidden={!workbench} className="library-panel library-body">
+      <a href="#library">← 返回文献库</a>
+      {workbench && selectionError && <p className="error-message" role="alert">{selectionError}</p>}
+      {workbench && (!selected || (targetId && targetId !== selected.id)) && !selectionError &&
+        <p>{targetId ? '正在加载文献…' : '从文献库选择一篇文献，开始研读。'}</p>}
+      {selected && draft && <div className="paper-detail" hidden={Boolean(targetId && targetId !== selected.id)}>
+        {notice && <p role="status">{notice}</p>}
+        {error && workbench && <p role="alert" className="error-message">{error}</p>}
+        <header className="reading-header">
           <div>
             <p className="eyebrow">研读工作台</p>
             <h2>{selected.title || '题目未提供'}</h2>
           </div>
-          <label className="quick-status">阅读状态 · 自动保存<select aria-label="阅读状态" value={selected.reading_status} disabled={busy}
+          <label className="quick-status">阅读状态 · 可手动调整<select aria-label="阅读状态" value={selected.reading_status} disabled={busy}
             onChange={e => void changeStatus(e.target.value)}>
             {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -391,6 +417,6 @@ export default function Library({ active }: { active: boolean }) {
           <Duplicates key={selected.id} paperId={selected.id} refresh={refresh} disabled={busy||JSON.stringify(draft)!==JSON.stringify(toDraft(selected))} onChanged={refreshSelection}/>
         </details>
       </div>}
-    </div>
-  </section>
+    </section>
+  </>
 }

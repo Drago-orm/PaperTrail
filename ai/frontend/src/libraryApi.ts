@@ -88,6 +88,12 @@ export function post(url: string, body?: unknown) {
   return request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 }
 
+export async function getPaper(id: string, signal?: AbortSignal): Promise<Paper> {
+  const value = await request('/api/papers/' + encodeURIComponent(id), { signal })
+  if (!paper(value)) throw Error('文献数据格式无效')
+  return value
+}
+
 export async function papers(query: string, signal?: AbortSignal): Promise<Paper[]> {
   const data = await request('/api/papers?' + query, { signal })
   if (!Array.isArray(data)) throw new Error('文献列表格式无效')
