@@ -11,6 +11,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "test:library": "node --test tests/library-api.test.mjs",
+    "test:research": "node --test tests/research.test.mjs",
     "test:reader": "node --test tests/reader.test.mjs"
   },
   "dependencies": {

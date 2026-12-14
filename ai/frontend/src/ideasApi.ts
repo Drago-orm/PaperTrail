@@ -1,4 +1,4 @@
-import { record } from './libraryApi'
+import { strings, record } from './libraryApi'
 
 export type Source = { note_id: string | null; item_id: string | null; paper_id: string; document_id: string;
   paper_title: string; removed: boolean; file_version: number; note_version: number | null;
@@ -8,7 +8,6 @@ export type Experiment = { control: Arm; treatment: Arm; changed_factor: string;
 export type Idea = { id: string; root_id: string; version: number; is_user_edited: boolean; generation_run_id: string | null;
   question: string; hypothesis: string; derivation: string; difference: string; resources: string; failure_conditions: string;
   novelty_checks: string[]; minimum_experiment: string; experiment: Experiment | null; status: string; sources: Source[] }
-const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(v => typeof v === 'string')
 function source(value: unknown): value is Source {
   return record(value) && ['paper_id','document_id','paper_title'].every(k=>typeof value[k]==='string')
     && ['note_id','item_id','content','content_type'].every(k=>value[k]===null || typeof value[k]==='string')

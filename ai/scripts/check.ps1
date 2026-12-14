@@ -27,6 +27,7 @@ try {
                 Invoke-CheckedCommand 'npm.cmd' @('ci')
             }
             Invoke-CheckedCommand 'npm.cmd' @('run', 'build')
+            Invoke-CheckedCommand 'npm.cmd' @('test')
         }
         finally {
             Pop-Location

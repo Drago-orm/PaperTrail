@@ -1,5 +1,6 @@
 """One bounded OpenAI-compatible chat client; secrets never enter result records."""
 from dataclasses import dataclass
+from contextvars import ContextVar
 import json
 import time
 from urllib.error import HTTPError, URLError
@@ -9,6 +10,7 @@ from urllib.request import Request, urlopen
 from app.config import Settings
 
 TIMEOUT_SECONDS = 60
+request_timeout = ContextVar('model_request_timeout', default=TIMEOUT_SECONDS)
 MAX_CALLS = 2
 MAX_RESPONSE_BYTES = 256 * 1024
 
@@ -26,7 +28,8 @@ class Completion:
     calls: int
 
 
-def complete(settings: Settings, system: str, user: str) -> Completion:
+def complete(settings: Settings, system: str, user: str, *, timeout_seconds: int | None = None) -> Completion:
+    timeout_seconds = request_timeout.get() if timeout_seconds is None else timeout_seconds
     missing, errors = settings.model_status()
     if missing or errors:
         raise ModelError('模型配置缺失或无效：' + '、'.join(missing + errors))
@@ -43,7 +46,7 @@ def complete(settings: Settings, system: str, user: str) -> Completion:
                       headers={'Authorization': 'Bearer ' + settings.model_api_key, 'Content-Type': 'application/json'})
     for attempt in range(1, MAX_CALLS + 1):
         try:
-            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            with urlopen(request, timeout=timeout_seconds) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ModelError('模型响应超过256 KiB上限', attempt)
@@ -68,7 +71,7 @@ def complete(settings: Settings, system: str, user: str) -> Completion:
                 raise ModelError(message, attempt) from None
         except (TimeoutError, URLError):
             if attempt == MAX_CALLS:
-                raise ModelError('模型连接失败或超时（每次60秒，最多2次）', attempt) from None
+                raise ModelError(f'模型连接失败或超时（每次{timeout_seconds}秒，最多{MAX_CALLS}次）', attempt) from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise ModelError('模型服务响应格式无效', attempt) from None
         time.sleep(.2)

@@ -92,7 +92,7 @@ class ReadingWorker:
 
     def start(self, document_id: UUID, mode: str, section: str, query: str,
               base_note_id: UUID | None = None, revise: bool = True, conditions: dict | None = None,
-              include_idea: bool = True) -> Run:
+              include_idea: bool = True, paper_idea: bool = False) -> Run:
         if mode == 'live':
             missing, errors = self.settings.model_status()
             if missing or errors:
@@ -101,8 +101,10 @@ class ReadingWorker:
             document = conn.execute('SELECT * FROM documents WHERE id=?', (str(document_id),)).fetchone()
             if document is None:
                 raise LookupError('文档不存在')
-            if document['parse_status'] != 'parsed':
-                raise ValueError('文档尚未成功提取文字，无法精读')
+            if document['parse_status'] != 'parsed' or conn.execute(
+                'SELECT 1 FROM evidence_blocks WHERE document_id=? LIMIT 1', (str(document_id),)
+            ).fetchone() is None:
+                raise ValueError('此文件版本没有可用文字证据，无法精读；请查看解析报告')
             active = conn.execute("SELECT document_id FROM runs WHERE status IN ('pending','running')").fetchall()
             if len(active) >= 10 or any(row['document_id'] == str(document_id) for row in active):
                 raise ValueError('该文档已有活动任务或队列已满（最多10项）')
@@ -121,7 +123,8 @@ class ReadingWorker:
             scope = {'mode': mode, 'role': role, 'section': section, 'query': query, 'stage': 'queued',
                      'sha256': document['sha256'], 'parse_version': document['parse_version'],
                      'max_context_chars': MAX_CHARS, 'max_blocks': MAX_BLOCKS,
-                     'max_api_calls': MAX_CALLS, 'timeout_seconds': TIMEOUT_SECONDS}
+                     'max_api_calls': MAX_CALLS,
+                     'timeout_seconds': reading.READING_TIMEOUT_SECONDS if role == 'reading' else TIMEOUT_SECONDS}
             if base_note_id:
                 scope.update(base_note_id=str(base_note_id), revision_limit=int(revise),
                              revision_prompt_version=verification.REVISION_PROMPT_VERSION,
@@ -133,8 +136,11 @@ class ReadingWorker:
                              revision_limit=int(revise), resume_count=0, max_api_calls=26 if include_idea else 24,
                              include_idea=include_idea,
                              config_digest=config_digest(self.settings))
+                if paper_idea:
+                    scope.update(paper_idea=True, revision_limit=0, max_api_calls=16,
+                                 timeout_seconds=reading.READING_TIMEOUT_SECONDS)
             run = Run(document_id=document_id, model_name=self.settings.model_name if mode == 'live' else 'fixed-replay',
-                      prompt_version=('workflow-v2' if include_idea else 'workflow-v1') if conditions is not None else verification.PROMPT_VERSION if base_note_id else reading.PROMPT_VERSION,
+                      prompt_version=('paper-idea-v1' if paper_idea else 'workflow-v2' if include_idea else 'workflow-v1') if conditions is not None else verification.PROMPT_VERSION if base_note_id else reading.PROMPT_VERSION,
                       parse_version=document['parse_version'], input_scope=scope)
             db.insert_run(conn, run, 'reading' if conditions is not None else role)
         self.executor.submit(self.execute, run.id)

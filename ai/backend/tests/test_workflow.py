@@ -43,7 +43,7 @@ def transports(monkeypatch):
     calls = {'reading': 0, 'writing': 0, 'verification': 0}
     for role, module, response in [('reading', reading, controlled_output), ('writing', writing, writing_output),
                                    ('verification', verification, verifier_output)]:
-        def controlled(settings, system, user, role=role, response=response):
+        def controlled(settings, system, user, role=role, response=response, **kwargs):
             calls[role] += 1
             return Completion(json.dumps(response(user)), {'total_tokens': 10}, 1)
         monkeypatch.setattr(module, 'complete', controlled)

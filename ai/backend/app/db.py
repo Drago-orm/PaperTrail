@@ -138,6 +138,16 @@ MIGRATIONS = (SCHEMA_V1, (
         ON m.secondary_paper_id=p.id AND m.status='applied'""",
 ), (
     "ALTER TABLE papers ADD COLUMN identifiers TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(identifiers) AND json_type(identifiers)='object')",
+), (
+    """CREATE TABLE reading_days (
+        read_on TEXT NOT NULL, paper_id TEXT NOT NULL REFERENCES papers(id),
+        PRIMARY KEY(read_on, paper_id)
+    ) WITHOUT ROWID""",
+    # Keep original owners for reversible merges. Both the chart and date filter use the same projection.
+    """CREATE VIEW library_readings AS
+        SELECT DISTINCT r.read_on, o.library_id FROM reading_days r
+        JOIN paper_owners o ON o.original_id=r.paper_id
+        JOIN papers p ON p.id=o.library_id WHERE p.removed=0""",
 ))
 
 PAPER_ARRAYS = ('authors', 'keywords', 'tags', 'tasks', 'methods', 'datasets')
@@ -172,10 +182,10 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 @contextmanager
-def transaction(path: Path) -> Iterator[sqlite3.Connection]:
+def transaction(path: Path, *, write: bool = True) -> Iterator[sqlite3.Connection]:
     connection = connect(path)
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield connection
         connection.commit()
     except BaseException:
@@ -210,9 +220,7 @@ def insert_paper(connection: sqlite3.Connection, paper: Paper) -> Paper:
            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         (
             str(paper.id), paper.title, paper.abstract,
-            *(json.dumps(getattr(paper, name), ensure_ascii=False) for name in (
-                "authors", "keywords", "tags", "tasks", "methods", "datasets"
-            )),
+            *(json.dumps(getattr(paper, name), ensure_ascii=False) for name in PAPER_ARRAYS),
             paper.reading_status, paper.created_at.isoformat(),
         ),
     )

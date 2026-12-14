@@ -1,0 +1,278 @@
+// Start metadata_smoke_app.py, run Vite with PAPERTRAIL_API_PORT=18018, and start Chromium with a CDP port.
+// BASE_URL, BACKEND_URL and BROWSER_URL point to the three loopback instances.
+import assert from 'node:assert/strict'
+import { metadataPreview } from '../src/libraryApi.ts'
+
+function loopback(name) {
+  const url = new URL(process.env[name] ?? '')
+  assert.equal(url.hostname, '127.0.0.1', name + ' must name a loopback test instance')
+  return url.origin
+}
+const frontend = loopback('BASE_URL'), backend = loopback('BACKEND_URL')
+const browser = loopback('BROWSER_URL')
+let operation = 'M01 GET /openapi.json'
+async function http(base, path, status = 200) {
+  const response = await fetch(base + path, { signal: AbortSignal.timeout(10000) })
+  assert.equal(response.status, status, `GET ${path} HTTP ${response.status}; expected ${status}`)
+  return response.json()
+}
+const pathFor = id => `/api/documents/${id}/metadata`
+const localButton = '从当前 PDF 补填空白字段'
+const aiButton = 'AI 识别空白字段'
+let socket
+try {
+  const fixtures = await http(backend, '/api/_metadata_smoke')
+  assert.deepEqual(await http(frontend, '/api/_metadata_smoke'), fixtures, 'proxy must point to the same isolated data')
+  assert.ok((await http(backend, '/openapi.json')).paths['/api/documents/{document_id}/metadata']?.get,
+    'GET metadata route is missing even if health is OK')
+  const path = pathFor(fixtures.new.id)
+  const direct = metadataPreview(await http(backend, path))
+  assert.deepEqual(metadataPreview(await http(frontend, path)), direct)
+  assert.equal(direct.candidates.title[0].values[0], 'Smoke New Paper')
+  console.log('M01 GET metadata HTTP 200 through backend and Vite proxy')
+
+  const tab = (await http(browser, '/json/list')).find(tab => tab.type === 'page')
+  socket = new WebSocket(tab.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true })
+    socket.addEventListener('error', reject, { once: true })
+  })
+  let sequence = 0
+  const pending = new Map(), requests = [], responses = []
+  let simulate404 = false
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data), request = pending.get(message.id)
+    if (request) {
+      pending.delete(message.id)
+      if (message.error) request.reject(Error(message.error.message))
+      else request.resolve(message.result)
+    }
+    if (message.method === 'Network.requestWillBeSent') requests.push(message.params.request)
+    if (message.method === 'Network.responseReceived') responses.push(message.params.response)
+    if (message.method === 'Fetch.requestPaused') {
+      const requestId = message.params.requestId
+      if (simulate404) {
+        simulate404 = false
+        void call('Fetch.fulfillRequest', { requestId, responseCode: 404, responseHeaders: [
+          { name: 'Content-Type', value: 'application/json' },
+        ], body: Buffer.from('{"detail":"Not Found"}').toString('base64') })
+      } else void call('Fetch.continueRequest', { requestId })
+    }
+  })
+  function call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++sequence
+      pending.set(id, { resolve, reject })
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+  }
+  async function evaluate(expression) {
+    const reply = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (reply.exceptionDetails) throw Error('browser evaluation failed: ' +
+      (reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text).split('\n')[0])
+    return reply.result.value
+  }
+  async function wait(expression, reason) {
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(`Boolean(${expression})`)) return
+      await new Promise(resolve => setTimeout(resolve, 80))
+    }
+    throw Error(reason)
+  }
+  const click = (label, scope) => evaluate(`(()=>{const b=[...document.querySelectorAll(${JSON.stringify(scope+' button')})]
+    .find(v=>v.textContent.trim()===${JSON.stringify(label)});if(!b||b.disabled)throw Error('button unavailable');b.click()})()`)
+  const text = field => evaluate(`document.querySelector('[aria-label="编辑${field}"]').value`)
+  function edit(field, value) {
+    return evaluate(`(()=>{const e=document.querySelector('[aria-label="编辑${field}"]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(value)});
+      e.dispatchEvent(new Event('input',{bubbles:true}));})()`)
+  }
+  async function choose(title, id) {
+    await wait(`[...document.querySelectorAll('.paper-list button')].some(e=>e.textContent===${JSON.stringify(title)})`, 'fixture missing from library')
+    await click(title, '.paper-list')
+    await selectDocument(id)
+    await evaluate(`document.querySelector('.reading-metadata').open=true`)
+  }
+  async function selectDocument(id) {
+    await wait(`[...(document.querySelector('[aria-label="文件版本"]')?.options??[])].some(o=>o.value===${JSON.stringify(id)})`, 'attachment not listed')
+    await evaluate(`(()=>{const s=document.querySelector('[aria-label="文件版本"]');const id=${JSON.stringify(id)};
+      if(s.value!==id){s.value=id;s.dispatchEvent(new Event('change',{bubbles:true}))}})()`)
+    await wait(`document.querySelector('[aria-label="文件版本"]')?.value===${JSON.stringify(id)}&&document.querySelector('.reading-metadata')?.textContent.includes('解析覆盖：')`,
+      'document or parse report not loaded')
+  }
+  const outcome = content => wait(`document.querySelector('.metadata-outcome')?.textContent.includes(${JSON.stringify(content)})`, 'missing feedback: '+content)
+  async function openLibrary() {
+    const loaded = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('library navigation timed out')), 10000)
+      function listener(event) {
+        if (JSON.parse(event.data).method !== 'Page.loadEventFired') return
+        clearTimeout(timer)
+        socket.removeEventListener('message', listener)
+        resolve()
+      }
+      socket.addEventListener('message', listener)
+    })
+    await call('Page.navigate', { url: frontend + '/?metadata-smoke=' + Date.now() + '#library' })
+    await loaded
+  }
+  await call('Page.enable')
+  await call('Network.enable')
+  operation = 'R04 reading overview and note verification'
+  await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 800, deviceScaleFactor: 1, mobile: false })
+  await openLibrary()
+  const todayCount = "document.querySelector('.today-total strong')?.textContent"
+  await wait(todayCount + "==='0'", 'loading the library must not count as reading')
+  assert.equal(await evaluate("document.querySelectorAll('.daily-bars button').length"), 7)
+  await click('近 30 天', '.period-switch')
+  await wait("document.querySelectorAll('.daily-bars button').length===30", 'monthly chart not displayed')
+  await click('missing.pdf', '.paper-list')
+  await wait("document.querySelector('.pdf-reader [role=alert]')", 'missing PDF did not fail')
+  assert.equal(await evaluate(todayCount), '0', 'failed PDF counted')
+  await choose('Smoke Replay', fixtures.replay.id)
+  await wait(todayCount + "==='1'", 'rendered PDF not counted')
+  await click('旋转 90°', '.reading-source')
+  await click('下一页', '.reading-source')
+  const select = (label, value) => evaluate(`(()=>{
+    const s=document.querySelector('[aria-label="${label}"]');s.value=${JSON.stringify(value)};
+    s.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  await select('阅读状态', 'reading')
+  await wait("document.querySelector('.paper-status.reading')", 'reading status did not save')
+  await evaluate("document.querySelector('.daily-bars .is-today').click()")
+  const onePaper = "document.querySelectorAll('.library-paper-list li').length===1 && document.querySelector('.paper-title').textContent==='Smoke Replay'"
+  await wait(onePaper, 'day filter selected wrong papers')
+  await evaluate("document.querySelector('.status-legend button:nth-child(2)').click()")
+  await wait(`document.querySelector('[aria-label="阅读状态筛选"]').value==='reading' && ${onePaper}`, 'reading status filter failed')
+  await evaluate("document.querySelector('.status-ring').click()")
+  await wait("document.querySelectorAll('.library-paper-list li').length===5", 'clear filter failed')
+  await click('完整流程', '.research-actions')
+  await wait("document.querySelector('[aria-label=流程兴趣]')", 'research workflow options missing')
+  await click('文章 Idea', '.research-actions')
+  await wait("document.querySelector('.reading-notes .primary').textContent.includes('生成 Idea')", 'idea action missing')
+  await click('精读', '.research-actions')
+  await select('精读模式', 'replay')
+  await click('运行精读 / 重新运行', '.reading-notes')
+  await wait("document.querySelector('.verification-summary')?.textContent.includes('9 项')", 'replay notes not rendered')
+  await evaluate("document.querySelector('.verification-summary button').click()")
+  assert.ok(await evaluate("document.activeElement.matches('.note-item')"), 'verification item did not receive focus')
+  assert.equal(await evaluate(todayCount), '1')
+  assert.equal(requests.filter(r => r.method === 'PUT' && r.url.endsWith('/reading-day')).length, 1)
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, deviceScaleFactor: 1, mobile: false })
+  await wait('document.documentElement.scrollWidth<=document.documentElement.clientWidth', 'overflow on narrow screen')
+  console.log('R04 daily count, date/status filters, 320px layout, replay polling and verification summary passed')
+  await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false })
+  await openLibrary()
+  await wait(todayCount + "==='1'", 'reading count did not survive reload')
+  operation = 'M02 GET ' + path
+  await choose('Smoke New Paper', fixtures.new.id)
+  assert.equal(await text('authors'), 'Mina Chen')
+  assert.equal(await text('keywords'), 'catalog\nevidence')
+  await click(localButton, '.reading-metadata')
+  await wait(`document.querySelector('.reading-metadata [role="status"]')?.textContent.includes('字段已有内容')`, 'all filled must not report success')
+  assert.equal(requests.filter(r => r.method === 'GET' && r.url === frontend+path).length, 1)
+  assert.ok(responses.some(r => r.url === frontend+path && r.status === 200))
+  console.log('M02 GET HTTP 200; all-filled draft reports no changes')
+
+  operation = 'M01 GET ' + path
+  await call('Fetch.enable', { patterns: [{ urlPattern: frontend + path }] })
+  simulate404 = true
+  await click(localButton, '.reading-metadata')
+  await wait(`document.querySelector('.metadata-error')?.textContent.includes('接口未加载')`, 'missing-route error must be scoped and distinguishable')
+  assert.ok(await evaluate(`document.querySelector('.reading-metadata').textContent.includes('解析覆盖：parsed')`))
+  await call('Fetch.disable')
+  const nonexistent = await http(frontend, pathFor(fixtures.new.paper_id), 404)
+  const missing = await http(frontend, pathFor(fixtures.missing.id), 404)
+  assert.match(nonexistent.detail, /附件不存在/)
+  assert.match(missing.detail, /原 PDF 文件缺失/)
+  console.log('M01 GET HTTP 404 errors distinguish route, attachment and source file')
+
+  operation = 'M02 GET ' + pathFor(fixtures.old.id)
+  await choose('Smoke Old Paper', fixtures.old.id)
+  await edit('authors', 'Manual Draft')
+  await click(localButton, '.reading-metadata')
+  await outcome('已补填关键词')
+  assert.equal(await text('title'), 'Smoke Old Paper')
+  assert.equal(await text('authors'), 'Manual Draft')
+  assert.equal(await text('keywords'), 'legacy\nsearchable')
+  const filtered = '/api/papers?title=Smoke+Old+Paper&keyword=searchable'
+  assert.deepEqual(await http(frontend, filtered), [])
+  operation = 'M02 PATCH /api/papers/' + fixtures.old.paper_id
+  await click('保存元数据', '.reading-metadata form')
+  await wait(`document.body.textContent.includes('元数据已保存')`, 'save not confirmed')
+  assert.equal((await http(backend, filtered)).length, 1)
+  await openLibrary()
+  await choose('Smoke Old Paper', fixtures.old.id)
+  assert.equal(await text('authors'), 'Manual Draft')
+  assert.equal(await text('keywords'), 'legacy\nsearchable')
+  console.log('M02 PATCH HTTP 200; draft preserves edits, save survives reload')
+
+  const aiPath = pathFor(fixtures.ai.id) + '/ai'
+  const calls = () => requests.filter(r => r.method === 'POST' && r.url.endsWith('/metadata/ai'))
+  operation = 'M05 POST ' + aiPath
+  await choose('Smoke AI Paper', fixtures.ai.id)
+  assert.equal(calls().length, 0, 'open, reload and local metadata must not start AI')
+  assert.ok(await evaluate(`document.querySelector('#metadata-ai-disclosure')?.textContent.includes('首页最多 6000')`))
+  await evaluate(`(()=>{const b=[...document.querySelectorAll('.reading-metadata button')]
+    .find(e=>e.textContent.trim()==='AI 识别空白字段');b.click();b.click()})()`)
+  await wait(`[...document.querySelectorAll('.reading-metadata button')].some(b=>b.disabled&&b.textContent.trim()==='AI 识别中…')`, 'busy button not disabled')
+  await selectDocument(fixtures.alternate.id)
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  assert.equal(calls().length, 1, 'double-click or file switch started an extra request')
+  assert.equal(await text('authors'), '')
+  assert.ok(await evaluate(`!document.querySelector('.reading-metadata q')`), 'stale AI result reached alternate attachment')
+  console.log('M05 POST once on double click; stale response discarded after attachment switch')
+
+  operation = 'M03 POST ' + aiPath
+  await selectDocument(fixtures.ai.id)
+  await click(aiButton, '.reading-metadata')
+  assert.equal(await text('keywords'), '')
+  await edit('authors', 'Manual During AI')
+  await outcome('仅有待人工确认的候选')
+  assert.ok(responses.some(r => r.url === frontend+aiPath && r.status === 200))
+  assert.equal(await text('authors'), 'Manual During AI')
+  assert.equal(await text('keywords'), '')
+  assert.ok(await evaluate(`[...document.querySelectorAll('.reading-metadata p')].some(p=>p.querySelector('q')?.textContent==='Alice Chen'&&p.querySelector('button').disabled)`))
+  assert.deepEqual(JSON.parse(calls()[1].postData).fields, ['authors','keywords'])
+  await evaluate(`[...document.querySelectorAll('.reading-metadata p')].find(p=>p.querySelector('q')?.textContent.includes('Keywords:')).querySelector('button').click()`)
+  assert.equal(await text('keywords'), 'citations\npeer review')
+  assert.deepEqual(await http(backend, '/api/papers?title=Smoke+AI+Paper&keyword=citations'), [])
+  operation = 'M03 PATCH /api/papers/' + fixtures.ai.paper_id
+  await click('保存元数据', '.reading-metadata form')
+  await wait(`document.body.textContent.includes('元数据已保存')`, 'accepted AI draft not saved')
+  const saved = await http(backend, '/api/papers?title=Smoke+AI+Paper&keyword=citations')
+  assert.equal(saved.length, 1)
+  assert.deepEqual(saved[0].authors, ['Manual During AI'])
+  console.log('M03 POST HTTP 200 AI candidates contain source quotes; PATCH alone persists, edits during AI stay intact')
+
+  operation = 'R02 GET /api/documents/' + fixtures.old.id
+  const document = await http(backend, '/api/documents/' + fixtures.old.id)
+  const second = document.evidence.find(block => block.physical_page === 2)
+  assert.ok(second, 'fixture lacks second-page evidence')
+  await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false })
+  await choose('Smoke Old Paper', fixtures.old.id)
+  await evaluate(`document.querySelector('.reading-metadata').open=false`)
+  const nav = '.reading-source .pdf-page-nav'
+  await wait(`document.querySelector('${nav} input')?.valueAsNumber===1&&!document.querySelector('${nav} input').disabled`, 'reader never became ready')
+  assert.equal(await evaluate(`document.querySelector('${nav} button').disabled`), true)
+  const jump = async () => {
+    await evaluate(`document.querySelector('.evidence-list button[data-evidence-id="${second.id}"]').click()`)
+    await wait(`document.querySelector('.reading-source .evidence-highlight')?.dataset.evidenceId===${JSON.stringify(second.id)}`, 'second-page highlight missing')
+    assert.equal(await evaluate(`document.querySelector('${nav} input').valueAsNumber`), 2)
+    assert.equal(await evaluate(`document.querySelector('${nav} button:last-child').disabled`), true)
+  }
+  await jump()
+  await evaluate(`window.scrollTo(0,document.documentElement.scrollHeight)`)
+  assert.ok(await evaluate(`(()=>{const r=document.querySelector('${nav}').getBoundingClientRect();return r.top<innerHeight&&r.bottom>0})()`))
+  await click('上一页', nav)
+  await wait(`document.querySelector('${nav} input').valueAsNumber===1&&!document.querySelector('.reading-source .evidence-highlight')`, 'manual navigation did not clear highlight')
+  assert.equal(await evaluate(`document.querySelector('.reading-source .pdf-scroll').scrollTop`), 0)
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false })
+  await jump()
+  assert.ok(await evaluate(`document.documentElement.scrollWidth<=innerWidth`))
+  assert.ok(await evaluate(`document.querySelector('.reading-source').getBoundingClientRect().top>=document.querySelector('.sidebar').getBoundingClientRect().bottom-2`))
+  console.log('R02 GET HTTP 200: desktop and narrow highlight page 2; footer works after scroll and manual return starts at top')
+} catch (error) {
+  console.error(operation + ': ' + error.message)
+  process.exitCode = 1
+} finally {
+  socket?.close()
+}

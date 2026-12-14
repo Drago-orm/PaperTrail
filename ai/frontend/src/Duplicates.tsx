@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { errorMessage, identifiers, papers, record, request, type Paper } from './libraryApi'
+import { isDocument, strings, errorMessage, identifiers, papers, record, request, type Paper } from './libraryApi'
 
 const fields = { title:'题目', abstract:'摘要', authors:'作者', keywords:'关键词', tags:'标签', tasks:'任务',
   methods:'方法', datasets:'数据集', reading_status:'阅读状态', doi:'DOI', year:'年份', identifiers:'其他标识符' }
@@ -9,7 +9,6 @@ type Entry = Paper & {tasks:string[]; methods:string[]; datasets:string[]; membe
 type Comparison = {left:Entry; right:Entry; relation:string|null; links:{left_id:string;right_id:string;kind:string}[];
   token:string; kind:string; reasons:string[]; differences:string[]}
 type Event = {id:string;status:string;primary_title:string;secondary_title:string;created_at:string;undo_conflict:string|null}
-const strings = (value:unknown):value is string[]=>Array.isArray(value)&&value.every(v=>typeof v==='string')
 function candidate(value:unknown):value is Candidate {
   return record(value)&&typeof value.id==='string'&&typeof value.title==='string'&&typeof value.kind==='string'
     &&(value.relation===null||typeof value.relation==='string')&&strings(value.reasons)&&strings(value.differences)
@@ -18,7 +17,7 @@ function entry(value:unknown):value is Entry {
   if(!record(value)||typeof value.id!=='string'||typeof value.removed!=='boolean'||!record(value.counts)
     ||typeof value.counts.notes!=='number'||typeof value.counts.idea_sources!=='number'
     ||!Array.isArray(value.members)||!value.members.every(v=>record(v)&&typeof v.id==='string'&&typeof v.title==='string')
-    ||!Array.isArray(value.documents)||!value.documents.every(v=>record(v)&&['id','paper_id','original_name','sha256','parse_status'].every(k=>typeof v[k]==='string')&&typeof v.version==='number'))return false
+    ||!Array.isArray(value.documents)||!value.documents.every(isDocument))return false
   return Object.keys(fields).every(key=>['authors','keywords','tags','tasks','methods','datasets'].includes(key)?strings(value[key])
     :key==='identifiers'?identifiers(value.identifiers):key==='year'?value.year===null||typeof value.year==='number':typeof value[key]==='string')
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Reader from './Reader'
-import { item, parseNotes, kinds, statuses, origins, type Item, type Note } from './Notes'
-import { errorMessage, papers, record, request, result, type Evidence, type Paper } from './libraryApi'
+import { item, parseNotes, kinds, statuses, origins, type Item, type Note } from './researchApi'
+import { strings, errorMessage, papers, record, request, result, type Evidence, type Paper } from './libraryApi'
 
 const excerptFields:Record<string,string>={task:'任务',dataset:'数据集',split:'数据划分',metric:'指标定义与单位',protocol:'评估协议',
   code:'代码',data:'数据获取',dependencies:'依赖与环境',parameters:'参数',training:'训练配置',inference:'推理配置',hardware:'硬件'}
@@ -20,7 +20,6 @@ type Pair={left_note_id:string;right_note_id:string;status:string;warning:string
   relations:{left_id:string;right_id:string;kind:string}[]}
 type Report={id:string;created_at:string;content_sha256:string;warning:string;matrix_fields:Record<string,string>;condition_fields:Record<string,string>;
   readiness_fields:Record<string,string>;studies:Study[];pairs:Pair[]}
-const strings=(value:unknown):value is string[]=>Array.isArray(value)&&value.every(v=>typeof v==='string')
 const stringMap=(value:unknown):value is Record<string,string>=>record(value)&&Object.values(value).every(v=>typeof v==='string')
 function clue(value:unknown):value is Clues {
   return record(value)&&typeof value.status==='string'&&['clue','not_reported','not_provided','ambiguous'].includes(value.status)

@@ -1,28 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import Reader from './Reader'
 import ExportActions from './ExportActions'
-import { errorMessage, record, request, result, type Evidence } from './libraryApi'
+import PaperIdeaGenerator from './PaperIdeaGenerator'
+import { errorMessage, lines, post, request, result, type Evidence } from './libraryApi'
+import { useRun } from './useRun'
+import { ResearchInputs, RunStatus } from './ResearchControls'
+import { kinds, origins } from './researchApi'
 import { idea, ideas, sources, sourceKey, type Idea, type Source } from './ideasApi'
 
 const states: Record<string,string> = { draft:'草稿',confirmed:'用户已确认',testing:'验证中',archived:'已归档' }
-const kinds: Record<string,string> = { author_statement:'作者陈述',system_analysis:'系统判断',research_idea:'研究设想' }
-const origins: Record<string,string> = { live:'真实 API',replay:'固定回放',unknown:'未知' }
 const versionLabel = (value:Idea) => value.is_user_edited?'人工编辑':value.generation_run_id?'模型草稿':'来源未记录'
 const labels = { question:'研究问题',hypothesis:'待验证假设',derivation:'来源推导',difference:'与原作的拟议差异',resources:'所需资源与条件',failure_conditions:'失败条件',novelty_checks:'待核实的新颖性问题（每行一项）',
   model:'共同模型',dataset:'共同数据集',split:'共同划分',factor:'唯一变化因素',control:'对照值',treatment:'干预值',constants:'其余固定设置（每行名称=值）',metric:'评估指标',evaluation:'统一评估协议',pending:'待确认条件（每行一项）' }
 type Form = Record<keyof typeof labels,string>
 const blank = (): Form => Object.fromEntries(Object.keys(labels).map(k=>[k,''])) as Form
-type Task = { id:string; status:string; error:string|null; stage:string; ideaId:string|null; elapsed:number|null; calls:number|null; usage:Record<string,unknown>|null; cached:boolean }
-function task(value: unknown): Task {
-  if (!record(value) || typeof value.id!=='string' || typeof value.status!=='string' || !record(value.input_scope)
-    || !(value.error===null || typeof value.error==='string') || !(value.elapsed_ms===null || typeof value.elapsed_ms==='number')) throw new Error('Idea任务格式无效')
-  const out = record(value.output) ? value.output : {}
-  return {id:value.id,status:value.status,error:value.error,stage:typeof value.input_scope.stage==='string'?value.input_scope.stage:'阶段缺失',
-    ideaId:typeof out.idea_id==='string'?out.idea_id:null,elapsed:value.elapsed_ms,calls:typeof out.api_calls==='number'?out.api_calls:null,
-    usage:record(out.usage)?out.usage:null,cached:out.cached===true}
-}
-const lines = (value:string) => value.split('\n').map(v=>v.trim()).filter(Boolean)
-
 export default function Ideas({ targetId, active }: { targetId: string; active: boolean }) {
   const [list,setList] = useState<Idea[]>([]), [options,setOptions] = useState<Source[]>([])
   const [selected,setSelected] = useState<Idea|null>(null), [versions,setVersions] = useState<Idea[]>([])
@@ -35,7 +26,12 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
   const [loading,setLoading] = useState(true), [refresh,setRefresh] = useState(0), [dirty,setDirty] = useState(false)
   const dirtyRef = useRef(false)
   const openSequence = useRef(0)
-  const [job,setJob] = useState<Task|null>(null)
+  const { job, running, submit, taskError } = useRun(next => {
+    if (next.status !== 'succeeded') return
+    setRefresh(v => v + 1)
+    setNotice(next.cached ? '已复用已有草稿，未调用模型。人工版本保留。' : '新草稿已生成，原有 Idea 和人工修订保留。')
+    if (next.ideaId && !dirtyRef.current) void open(next.ideaId, false)
+  })
   const [reader,setReader] = useState<{source:Source; evidence:Evidence|null}|null>(null)
   const root = versions.find(value=>value.version===1)
   const pool = [...options,...(selected?.sources??[]),...pinned].filter((s,i,a)=>s.note_id && s.item_id && a.findIndex(v=>sourceKey(v)===sourceKey(s))===i)
@@ -74,23 +70,10 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
       .catch(e=>{if(alive)setError(errorMessage(e))})
     return()=>{alive=false}
   },[active,refresh,selected?.id])
-  useEffect(()=>{
-    if(!job || !['pending','running'].includes(job.status))return
-    let alive=true
-    const timer=window.setTimeout(()=>{void request('/api/reading-runs/'+job.id).then(raw=>{
-      const next=task(raw);if(!alive)return;setJob(next)
-      if(next.status==='succeeded'){
-        setRefresh(v=>v+1);setNotice(next.cached?'已复用已有草稿，未调用模型；人工版本保留。':'新草稿已生成，原有Idea和人工修订保留。')
-        if(next.ideaId && !dirtyRef.current)void open(next.ideaId,false)
-      }
-    }).catch(e=>{if(alive)setError(errorMessage(e))})},800)
-    return()=>{alive=false;window.clearTimeout(timer)}
-  },[job,refresh])
   function chosen(){return pool.filter(value=>checked.includes(sourceKey(value))).map(value=>({note_id:value.note_id,item_id:value.item_id}))}
-  async function generate(){
-    setBusy(true);setError('');setNotice('')
-    try{setJob(task(await request('/api/idea-runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sources:chosen(),interest,resources})})))}
-    catch(e){setError(errorMessage(e))}finally{setBusy(false)}
+  function generate() {
+    setError(''); setNotice('')
+    return submit('/api/idea-runs', { sources: chosen(), interest, resources })
   }
   async function save(){
     setBusy(true);setError('')
@@ -106,7 +89,7 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
         resources:form.resources,failure_conditions:form.failure_conditions,novelty_checks:lines(form.novelty_checks),sources:chosen(),
         experiment:{control:{...common,settings:{...constants,[form.factor]:form.control}},treatment:{...common,settings:{...constants,[form.factor]:form.treatment}},
           changed_factor:form.factor,metric:form.metric,evaluation:form.evaluation,pending_confirmations:lines(form.pending)}}
-      const saved=idea(await request('/api/ideas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draft,status,base_idea_id:selected?.id??null})}))
+      const saved = idea(await post('/api/ideas', { draft, status, base_idea_id: selected?.id ?? null }))
       const history=ideas(await request('/api/ideas/'+saved.id+'/versions'));apply(saved,history);setRefresh(v=>v+1);setNotice('已保存为新的Idea版本。')
     }catch(e){setError(errorMessage(e))}finally{setBusy(false)}
   }
@@ -122,6 +105,7 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
   return <section className="library-panel library-body idea-library" aria-label="Idea库">
     <h2>待验证 Idea 库</h2>
     <p>来源内容与下方设想分开。自动核查不保证准确；尚未执行外部查新，不承诺首次创新、效果提升或发表价值。</p>
+    {active && <PaperIdeaGenerator onGenerated={() => setRefresh(v => v + 1)} />}
     <div className="filters"><label>筛选研究问题<input aria-label="Idea筛选" value={q} onChange={e=>setQ(e.target.value)}/></label>
       <label>状态筛选<select aria-label="Idea状态筛选" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">全部</option>{Object.entries(states).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label></div>
     <button onClick={()=>setRefresh(v=>v+1)}>刷新 Idea 与来源</button>
@@ -140,13 +124,13 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
         setPinned(v=>e.target.checked?[...v.filter(s=>sourceKey(s)!==sourceKey(value)),value]:v.filter(s=>sourceKey(s)!==sourceKey(value)));
         setDirty(!!selected || Object.values(form).some(v=>v!==''))}}/>
       {value.paper_title||'题目未提供'} · 文件v{value.file_version}／笔记v{value.note_version} · 初始精读{origins[value.source_mode??'']??'未记录'} · {kinds[value.content_type??'']??'类型未记录'}：{value.content}</label>)}
-    <div className="filters"><label>任务兴趣<input aria-label="Idea兴趣" maxLength={1000} value={interest} onChange={e=>setInterest(e.target.value)}/></label>
-      <label>算力／数据条件<input aria-label="Idea资源" maxLength={1000} value={resources} onChange={e=>setResources(e.target.value)}/></label></div>
+    <ResearchInputs prefix="Idea" interest={interest} resources={resources} onInterest={setInterest} onResources={setResources} />
     <p>生成会将所选来源与原文发送到已配置模型，每次任务最多两次请求。已有人工版本保留；新结果为草稿。</p>
-    <button disabled={busy || checked.length===0 || !!job && ['pending','running'].includes(job.status)} onClick={()=>void generate()}>根据来源生成 Idea（真实 API）</button>
-    {job && <div role="status" className="run-status">Idea生成 · {job.status} · {job.stage} · {job.elapsed===null?'未完成':job.elapsed+' ms'}
-      <p>{job.cached?'复用已完成结果，未调用模型':`已知请求：${job.calls??'未完成'}；已返回用量：${job.usage?JSON.stringify(job.usage):'未报告，费用未知'}`}</p>
-      {job.error && <p className="error-message">{job.error}</p>}{job.ideaId && <button onClick={()=>void open(job.ideaId??'')}>打开本次 Idea</button>}</div>}
+    <button disabled={busy || checked.length===0 || running} onClick={()=>void generate()}>根据来源生成 Idea（真实 API）</button>
+    {taskError && <p className="error-message" role="alert">{taskError}</p>}
+    {job && <RunStatus job={job}>
+      {job.ideaId && <button onClick={() => void open(job.ideaId ?? '')}>打开本次 Idea</button>}
+    </RunStatus>}
     {error && <p className="error-message" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <h3>{selected?'编辑待验证设想':'新增待验证设想'}</h3>
     {selected && <><p>初始来源：{root?.generation_run_id?'真实 API 生成':root?.is_user_edited?'人工新增':'未记录'}；当前标记：{versionLabel(selected)}。</p>

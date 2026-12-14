@@ -30,6 +30,8 @@ class IdeaDraft(Schema):
 
 def generate(settings: Settings, facts: list[dict], evidence: list[dict], conditions: dict):
     system = (PROJECT_ROOT/f'prompts/{PROMPT_VERSION}.md').read_text(encoding='utf-8')
+    if conditions.get('idea_focus') == 'future_work_conclusion':
+        system += '\n' + (PROJECT_ROOT/'prompts/paper-ideas-v1.md').read_text(encoding='utf-8')
     system += '\nJSON Schema:\n' + json.dumps(IdeaDraft.model_json_schema(), ensure_ascii=False)
     return complete(settings, system, json.dumps({'verified_sources': facts, 'paper_content': evidence,
                                                  'conditions': conditions}, ensure_ascii=False))

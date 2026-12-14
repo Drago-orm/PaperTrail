@@ -10,6 +10,7 @@ from app.schemas import AnalysisItem, EvidenceBlock, EvidenceQuote, Schema
 from app.agents.client import Completion, complete
 
 PROMPT_VERSION = 'reading-v1'
+READING_TIMEOUT_SECONDS = 300
 FIELDS = ('motivation', 'goal', 'method', 'dataset', 'baseline', 'metric', 'ablation', 'result', 'limitation')
 
 
@@ -80,4 +81,5 @@ def read(settings: Settings, evidence: list[EvidenceBlock]) -> Completion:
     system = (PROJECT_ROOT / 'prompts/reading-v1.md').read_text(encoding='utf-8')
     system += '\nJSON Schema:\n' + json.dumps(ReadingOutput.model_json_schema(), ensure_ascii=False)
     context = [{'id': str(block.id), 'physical_page': block.physical_page, 'section': block.section, 'text': block.text} for block in evidence]
-    return complete(settings, system, json.dumps({'paper_content': context}, ensure_ascii=False))
+    return complete(settings, system, json.dumps({'paper_content': context}, ensure_ascii=False),
+                    timeout_seconds=READING_TIMEOUT_SECONDS)

@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from app import db
-from app.agents.client import ModelError
+from app.api.tasks import ResearchConditions, task_errors
 from app.config import Settings
 from app.schemas import Note, Run, Schema
 from app.services.reading_runs import get_run, list_notes, run_from_row, save_manual
@@ -28,10 +28,8 @@ class VerificationRequest(Schema):
     revise: bool = True
 
 
-class WorkflowRequest(ReadingRequest):
+class WorkflowRequest(ReadingRequest, ResearchConditions):
     mode: Literal['live'] = 'live'
-    interest: str = Field(default='', max_length=1000)
-    resources: str = Field(default='', max_length=1000)
     revise: bool = True
     include_idea: bool = True
 
@@ -41,49 +39,26 @@ def reading_router(settings: Settings) -> APIRouter:
 
     @router.post('/api/documents/{document_id}/workflow-runs', response_model=Run, status_code=202)
     def workflow(document_id: UUID, request: WorkflowRequest, http_request: Request):
-        try:
-            conditions = {key: getattr(request, key).replace('\r\n', '\n').strip() for key in ('interest', 'resources')}
-            return http_request.app.state.reading_worker.start(document_id, 'live', request.section.strip(), request.query.strip(),
-                                                               revise=request.revise, conditions=conditions, include_idea=request.include_idea)
-        except ModelError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
+        with task_errors():
+            return http_request.app.state.reading_worker.start(
+                document_id, 'live', request.section.strip(), request.query.strip(),
+                revise=request.revise, conditions=request.conditions(), include_idea=request.include_idea,
+            )
 
     @router.post('/api/workflow-runs/{run_id}/retry', response_model=Run, status_code=202)
     def retry(run_id: UUID, http_request: Request):
-        try:
+        with task_errors():
             return http_request.app.state.reading_worker.retry_workflow(run_id)
-        except ModelError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @router.post('/api/documents/{document_id}/verification-runs', response_model=Run, status_code=202)
     def verify(document_id: UUID, request: VerificationRequest, http_request: Request):
-        try:
+        with task_errors():
             return http_request.app.state.reading_worker.start(document_id, 'live', '', '', request.base_note_id, request.revise)
-        except ModelError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @router.post('/api/documents/{document_id}/reading-runs', response_model=Run, status_code=202)
     def start(document_id: UUID, request: ReadingRequest, http_request: Request):
-        try:
+        with task_errors():
             return http_request.app.state.reading_worker.start(document_id, request.mode, request.section, request.query)
-        except ModelError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except LookupError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @router.get('/api/documents/{document_id}/reading-runs', response_model=list[Run])
     def runs(document_id: UUID):

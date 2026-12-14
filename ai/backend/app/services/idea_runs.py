@@ -12,10 +12,12 @@ from app.services.reading_runs import safe_error
 from app.services.workflow import config_digest, digest
 
 
-def prepare(settings, choices, conditions):
-    facts, evidence, edits = ideas.inputs(settings, choices)
+def prepare(settings, choices, conditions, *, focus_document_id=None):
+    facts, evidence, edits = ideas.inputs(settings, choices, focus_document_id=focus_document_id)
     key = digest({'role': 'idea', 'schema': 1, 'model': config_digest(settings), 'facts': facts, 'evidence': evidence,
         'conditions': conditions, 'idea_manual_revisions': edits, 'prompt_version': agent.PROMPT_VERSION,
+        **({'focus_prompt': hashlib.sha256((PROJECT_ROOT/'prompts/paper-ideas-v1.md').read_bytes()).hexdigest()}
+           if focus_document_id is not None else {}),
         'prompt': hashlib.sha256((PROJECT_ROOT/f'prompts/{agent.PROMPT_VERSION}.md').read_bytes()).hexdigest()})
     return facts, evidence, key
 
@@ -28,7 +30,8 @@ def execute_idea(worker, run):
     try:
         worker.stage(run, 'idea')
         choices = [agent.SourceChoice.model_validate(value) for value in run.input_scope['sources']]
-        facts, evidence, key = prepare(settings, choices, run.input_scope['conditions'])
+        facts, evidence, key = (prepare(settings, choices, run.input_scope['conditions'], focus_document_id=run.document_id)
+                                if run.input_scope.get('paper_idea') else prepare(settings, choices, run.input_scope['conditions']))
         output['cache_key'] = key
         run.input_scope.update(context_chars=sum(len(value['text']) for value in evidence),
             evidence_ids=[value['id'] for value in evidence], source_versions=[{

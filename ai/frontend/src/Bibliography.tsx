@@ -1,10 +1,9 @@
 import { useState } from 'react'
-import { errorMessage, identifiers, record, request, type Paper } from './libraryApi'
+import { strings, errorMessage, identifiers, record, request, type Paper } from './libraryApi'
 
 type Entry = {id?:string;metadata:{title:string;authors:string[];abstract:string;doi:string;year:number|null;identifiers:Record<string,string[]>};
   unmapped:Record<string,unknown>;candidates:{id:string;title:string;removed:boolean;reasons:string[]}[]}
 type Preview = {confirmation_token:string;records:Entry[];warnings:string[];imported:boolean;sha256:string}
-const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.every(x=>typeof x==='string')
 function preview(value:unknown):Preview {
   if(!record(value)||typeof value.confirmation_token!=='string'||typeof value.sha256!=='string'||typeof value.imported!=='boolean'
     ||!strings(value.warnings)||!Array.isArray(value.records)||!value.records.every(e=>record(e)&&(e.id===undefined||typeof e.id==='string')

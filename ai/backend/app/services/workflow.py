@@ -9,12 +9,12 @@ from uuid import UUID, uuid4
 from langgraph.graph import END, START, StateGraph
 
 from app import db
-from app.agents import reading, verification, writing
-from app.agents.client import Completion, ModelError
+from app.agents import reading, verification, writing, paper_reading
+from app.agents.client import Completion, ModelError, request_timeout
 from app.config import PROJECT_ROOT, Settings
 from app.schemas import Note, Run
 from app.services.reading_runs import ReadingWorker, get_run, note_from_row, run_from_row, safe_error
-from app.services.retrieval import context, retrieve
+from app.services.retrieval import context, retrieve, idea_context
 from app.services.verification_runs import execute_verification
 
 
@@ -31,9 +31,14 @@ def config_digest(settings: Settings) -> str:
 def cache_key(settings: Settings, role: str, scope: dict, note: Note | None, evidence) -> str:
     versions = {'reading': [reading.PROMPT_VERSION], 'writing': [writing.PROMPT_VERSION],
                 'verification': [verification.PROMPT_VERSION, verification.REVISION_PROMPT_VERSION]}[role]
+    if role == 'reading' and scope.get('paper_idea'):
+        versions = [paper_reading.PROMPT_VERSION]
+    if role == 'verification' and scope.get('paper_idea'):
+        versions = [paper_reading.VERIFICATION_PROMPT_VERSION]
     return digest({'schema': 1, 'role': role, 'config': config_digest(settings),
         'file': {key: scope[key] for key in ('sha256', 'parse_version')},
         'scope': {key: scope.get(key) for key in ('section', 'query', 'conditions', 'revision_limit')},
+        **({'paper_idea': True} if scope.get('paper_idea') else {}),
         'prompts': {version: hashlib.sha256((PROJECT_ROOT/f'prompts/{version}.md').read_bytes()).hexdigest() for version in versions},
         'note': note.model_dump(mode='json') if note else None,
         'evidence': [block.model_dump(mode='json') for block in evidence],
@@ -114,6 +119,15 @@ class State(TypedDict):
 
 
 def execute_workflow(worker: ReadingWorker, run: Run):
+    token = request_timeout.set(reading.READING_TIMEOUT_SECONDS) if run.input_scope.get('paper_idea') else None
+    try:
+        return _execute_workflow(worker, run)
+    finally:
+        if token is not None:
+            request_timeout.reset(token)
+
+
+def _execute_workflow(worker: ReadingWorker, run: Run):
     settings = worker.settings
     started = time.monotonic()
     output = run.output or {'mode': 'live', 'role': 'workflow', 'nodes': {}, 'api_calls': 0,
@@ -137,6 +151,7 @@ def execute_workflow(worker: ReadingWorker, run: Run):
         combined = base.items + base.writing_items if base else []
         targets = [item for item in combined if item.verification_status != 'supported']
         evidence = (context(settings.db_path, run.document_id, [key for item in targets for key in item.evidence_ids]) if role == 'verification'
+                    else idea_context(settings.db_path, run.document_id) if run.input_scope.get('paper_idea')
                     else retrieve(settings.db_path, run.document_id, run.input_scope['section'], run.input_scope['query']))
         if not evidence:
             raise ValueError('节点所选范围没有可读取原文')
@@ -191,9 +206,10 @@ def execute_workflow(worker: ReadingWorker, run: Run):
                 result = base
                 reply = Completion('', None, 0)
             elif role in {'reading', 'writing'}:
-                reply = (reading.read(settings, evidence) if role == 'reading'
+                reading_agent = paper_reading if run.input_scope.get('paper_idea') else reading
+                reply = (reading_agent.read(settings, evidence) if role == 'reading'
                          else writing.read(settings, evidence, base.items, run.input_scope['conditions']))
-                items = (reading.validate_output(reply.content, evidence) if role == 'reading'
+                items = (reading_agent.validate_output(reply.content, evidence) if role == 'reading'
                          else writing.validate_output(reply.content, evidence))
                 result = Note(paper_id=base.paper_id if base else document_paper(settings, run.document_id),
                     document_id=run.document_id, version=base.version+1 if base else 1,
@@ -259,11 +275,15 @@ def execute_workflow(worker: ReadingWorker, run: Run):
         with closing(db.connect(settings.db_path)) as conn:
             row = conn.execute('SELECT * FROM notes WHERE id=?',(state['note_id'],)).fetchone()
         base = note_from_row(row) if row else None
-        choices = [SourceChoice(note_id=base.id,item_id=item.id) for item in base.items+base.writing_items
+        candidates = base.items+base.writing_items if base else []
+        if run.input_scope.get('paper_idea'):
+            candidates = sorted(candidates, key=lambda item: item.field != 'limitation')
+        choices = [SourceChoice(note_id=base.id,item_id=item.id) for item in candidates
                    if item.verification_status=='supported'][:6] if base else []
         if not choices:
             raise ValueError('没有已支持的核查来源，Idea未生成；请先解决核查疑点')
-        facts, evidence, key = prepare(settings,choices,run.input_scope['conditions'])
+        facts, evidence, key = (prepare(settings, choices, run.input_scope['conditions'], focus_document_id=run.document_id)
+                                if run.input_scope.get('paper_idea') else prepare(settings, choices, run.input_scope['conditions']))
         if output['budget_used']+2 > run.input_scope['max_api_calls']:
             raise ValueError('Idea节点调用预算已耗尽，未继续调用模型')
         worker.stage(run,'idea')
@@ -275,6 +295,8 @@ def execute_workflow(worker: ReadingWorker, run: Run):
         scope = {'mode':'live','role':'idea','stage':'queued','parent_run_id':str(run.id),
                  'sources':[choice.model_dump(mode='json') for choice in choices],
                  'conditions':run.input_scope['conditions'],'max_api_calls':2}
+        if run.input_scope.get('paper_idea'):
+            scope['paper_idea'] = True
         child = Run(document_id=run.document_id,model_name=settings.model_name,prompt_version=PROMPT_VERSION,
                     parse_version=run.parse_version,input_scope=scope)
         info['child_run_id'] = str(child.id)
@@ -302,11 +324,12 @@ def execute_workflow(worker: ReadingWorker, run: Run):
 
     try:
         graph = StateGraph(State)
-        for role in ('reading', 'writing', 'verification'):
+        roles = ('reading', 'verification') if run.input_scope.get('paper_idea') else ('reading', 'writing', 'verification')
+        for role in roles:
             graph.add_node(role, lambda state, role=role: node(role, state))
         graph.add_edge(START, 'reading')
-        graph.add_edge('reading', 'writing')
-        graph.add_edge('writing', 'verification')
+        for before, after in zip(roles, roles[1:]):
+            graph.add_edge(before, after)
         if run.input_scope.get('include_idea'):
             graph.add_node('idea',idea_node)
             graph.add_edge('verification','idea')

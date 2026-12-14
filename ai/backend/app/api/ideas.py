@@ -7,15 +7,13 @@ from pydantic import Field
 
 from app import db
 from app.agents.ideas import IdeaDraft, SourceChoice
-from app.agents.client import ModelError
+from app.api.tasks import ResearchConditions, task_errors
 from app.schemas import Schema
 from app.services import ideas
 
 
-class GenerateRequest(Schema):
+class GenerateRequest(ResearchConditions):
     sources: list[SourceChoice] = Field(min_length=1, max_length=6)
-    interest: str = Field(default='', max_length=1000)
-    resources: str = Field(default='', max_length=1000)
 
 
 class SaveRequest(Schema):
@@ -27,6 +25,15 @@ class SaveRequest(Schema):
 def ideas_router(settings):
     router = APIRouter()
 
+    @router.post('/api/documents/{document_id}/idea-runs', status_code=202)
+    def generate_from_paper(document_id: UUID, request: ResearchConditions, http_request: Request):
+        with task_errors():
+            conditions = request.conditions()
+            conditions['idea_focus'] = 'future_work_conclusion'
+            return http_request.app.state.reading_worker.start(
+                document_id, 'live', '', '', conditions=conditions, revise=False, include_idea=True, paper_idea=True,
+            )
+
     @router.get('/api/idea-sources')
     def sources():
         try:
@@ -36,13 +43,8 @@ def ideas_router(settings):
 
     @router.post('/api/idea-runs', status_code=202)
     def generate(request: GenerateRequest, http_request: Request):
-        try:
-            conditions = {key: getattr(request,key).replace('\r\n','\n').strip() for key in ('interest','resources')}
-            return http_request.app.state.reading_worker.start_idea(request.sources, conditions)
-        except ModelError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
+        with task_errors():
+            return http_request.app.state.reading_worker.start_idea(request.sources, request.conditions())
 
     @router.get('/api/ideas')
     def listing(q: str = '', status: Literal['','draft','confirmed','testing','archived'] = ''):

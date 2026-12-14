@@ -5,7 +5,7 @@ import time
 from uuid import uuid4
 
 from app import db
-from app.agents import verification
+from app.agents import verification, paper_reading
 from app.schemas import Note, Run
 from app.services.reading_runs import ReadingWorker, note_from_row, safe_error
 from app.services.retrieval import context
@@ -46,7 +46,9 @@ def execute_verification(worker: ReadingWorker, run: Run):
                          (str(uuid4()), str(run.id), role, attempt, 'running'))
         worker.stage(run, 'revising' if issues is not None else ('rechecking' if phase == 'recheck' else 'verifying'))
         try:
-            reply = verification.request(settings, items, evidence, issues=issues)
+            focused = run.input_scope.get('paper_idea') and issues is None
+            reply = (paper_reading.request_verification(settings, items, evidence) if focused
+                     else verification.request(settings, items, evidence, issues=issues))
             output['api_calls'] += reply.calls
             if reply.usage:
                 usage = output['usage'] or {}
@@ -55,7 +57,8 @@ def execute_verification(worker: ReadingWorker, run: Run):
                 output['usage'] = usage
             if not reply.usage or reply.calls != 1:
                 output['usage_complete'] = False
-            parsed = (verification.validate_revision(reply.content, items, evidence) if issues is not None
+            parsed = (paper_reading.validate_verification(reply.content, items, evidence) if focused
+                      else verification.validate_revision(reply.content, items, evidence) if issues is not None
                       else verification.validate(reply.content, items, evidence))
             phase_output = {'items': [item.model_dump(mode='json') for item in parsed],
                             'api_calls': reply.calls, 'usage': reply.usage}

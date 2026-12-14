@@ -32,7 +32,7 @@ python -m pip install --target .tools uv==0.13.8
 .\scripts\check.ps1 -Scope all
 ```
 
-前端执行 `npm run build`，包含 TypeScript 检查和 Vite 生产构建。后端执行 `uv run --locked python -m compileall -q app` 和 `uv run --locked python -m pytest -q`，测试包含应用导入与健康接口。任一步失败均返回非零退出码。
+前端执行 `npm run build` 和 `npm test`，覆盖 TypeScript 检查、Vite 生产构建、阅读统计、任务解析、文献接口和 PDF 坐标。后端执行 `uv run --locked python -m compileall -q app` 和 `uv run --locked python -m pytest -q`，测试包含应用导入与健康接口。任一步失败均返回非零退出码。
 
 ## 启动与配置
 
@@ -52,7 +52,7 @@ python -m pip install --target .tools uv==0.13.8
 
 ## 数据与文件
 
-启动时初始化 `data/papertrail.sqlite3`，用 `PRAGMA user_version` 依序执行事务迁移，目前为 v8。版本不支持或初始化失败会阻止启动。每个连接启用外键，写入使用参数绑定和事务。数据库及文件都被 Git 忽略，测试注入独立数据目录。
+启动时初始化 `data/papertrail.sqlite3`，用 `PRAGMA user_version` 依序执行事务迁移，目前为 v9。版本不支持或初始化失败会阻止启动。每个连接启用外键，写入使用参数绑定和事务。数据库及文件都被 Git 忽略，测试注入独立数据目录。
 
 模型覆盖文献、文档版本、证据块、笔记快照、Idea 及来源、运行与阶段、合并事件。笔记用 Pydantic 校验的 JSON 保存条目与核查状态，人工修订插入新快照并保留父版本；证据和笔记来源绑定具体文件版本。存储检查结构、证据存在性与文件归属；语义支持判断由下述核查操作单独执行。坐标约定为物理页从 1 开始、左上角原点、PDF 点坐标，边界受页面宽高约束；阅读器按下述 viewport 约定投影。
 
@@ -72,13 +72,21 @@ python -m pip install --target .tools uv==0.13.8
 
 ## 文献库与阅读器
 
+首页显示近期阅读趋势和文献阅读进度。点击日期柱可查看当天读过的文献，点击环图旁的状态可筛选文献，点击环图中心回到全部文献。使用“筛选”展开题目、作者、摘要、论文关键词和标签等条件。
+
+- **今日阅读**按本机日历日统计。在文献库、Idea 来源或多文献比较中，PDF 页面成功渲染且阅读区域可见时记录。同一篇的多个文件版本、重复打开和翻页每天只计一篇。只下载原文件、编辑元数据或运行后台模型任务均不计入。
+- **近 7 天／30 天**包括今天。篇次为各日篇数之和，同一篇在两天读过会计两篇次。阅读天数只计算有阅读记录的日期。旧库升级后从首次实际阅读开始记录。
+- **阅读进度**基于工作台中手动设置的未读、阅读中和已读。修改状态会单独保存，打开 PDF 不会自动改为已读。图表统计当前文献库，排除移除区，按合并后的文献去重。恢复文献、撤销合并后，原阅读记录仍可用。
+
+本机 SQLite 的 `reading_days` 只记录日期与原始文献 ID。阅读器用 `PUT /api/documents/{UUID}/reading-day` 幂等登记，`GET /api/reading-activity` 返回近 30 天逐日篇数和各状态数量，`GET /api/papers?read_on=YYYY-MM-DD` 查询当日文献。
+
 网页上传后直接显示入库文献。题目、作者、摘要、关键词、标签、阅读状态可编辑保存；数组字段每行一项，标题/作者候选需用户采用并保存。关键词筛选是文本匹配，多个条件按 AND 组合，不是语义检索。
 
 单条移除将该文献放入移除区，可选择恢复；原文件、证据和来源仍保留。文件版本可切换，点击原文证据会跳转物理页并高亮。阅读器支持缩放、旋转、手动页码和原文件链接；坐标先按原页面 viewport 转为 PDF 坐标，再投影至当前 viewport，不把设备像素倍率重复乘进 CSS。
 
 接口：GET /api/papers（q/title/author/abstract/keyword/tag/reading_status/removed）；PATCH /api/papers/{UUID} 编辑元数据；PUT /api/papers/{UUID}/visibility?removed=true 或 false；GET /api/documents/{UUID}/file 按文档 ID 读取 PDF。数据库顺序迁移至 v3，新增 removed 标记。解析限制仍以步骤03报告为准。
 
-运行 frontend/ 中的 npm run test:reader，使用 fixtures/reader.pdf 的 CC0 双尺寸样例，验证真实 PDF.js 的缩放与旋转坐标。PDF.js 6.5.438 使用本地 worker，依赖及锁文件由 npm 实际生成。构建保留 PDF.js 带来的体积告警，不调高阈值隐藏。
+运行 frontend/ 中的 npm run test:reader，使用 fixtures/reader.pdf 的 CC0 双尺寸样例，验证真实 PDF.js 的缩放与旋转坐标。阅读器按需加载 PDF.js 6.5.438，使用本地 worker。
 
 ## 结构化精读与笔记
 
@@ -108,6 +116,8 @@ python -m pip install --target .tools uv==0.13.8
 
 ## 写作分析与研读流程
 
+在工作台的“研究与写作”中选择任务。“精读”支持真实 API 和固定样例回放。“完整流程”涵盖写作分析与原文核查。“文章 Idea”从单篇文献生成设想。后两项调用真实模型。任务详情可展开查看输入范围与用量。笔记版本下方汇总各核查状态，点击状态可跳到对应的第一项。未保存的改动显示为待核查。
+
 点击“运行精读→写作→核查→Idea”，使用相同的章节／关键词范围和可选兴趣、资源条件。写作分析输出问题引入、贡献组织、方法说明、实验安排、局限讨论五项；每条解释原段落的组织方式、可迁移策略及适用边界，绑定逐字短引文，不大段仿写。缺失项仍为本次范围“未报告”，原文存在性与语义核查分开。
 
 调度使用锁定的 LangGraph 1.2.22，按[官方 Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)串接四个固定节点，沿用本地单工作线程。每个成功节点立即保存结果和 `run_steps` 检查点，失败时页面显示节点、错误、已完成结果及原输入；服务重启后点击“重试失败节点（沿用原输入）”恢复一次，成功节点复用。没有已支持来源时 Idea 节点明确失败，前三个角色结果仍保留。页面轮询展示阶段状态与结果，不展示模型思维过程。
@@ -121,6 +131,10 @@ python -m pip install --target .tools uv==0.13.8
 `POST /api/documents/{UUID}/workflow-runs` 接收 `section`、`query`、`interest`、`resources`、`revise`，以及默认 true 的 `include_idea`；仅支持 live。`include_idea=false`保留三角色范围。`POST /api/workflow-runs/{UUID}/retry` 恢复失败流程。沿用任务／笔记查询接口，主任务列表不混入子任务；状态和缓存复用现有任务记录。真实调用与浏览器验证记录见 [步骤07](docs/development/step-07.md)及[步骤08](docs/development/step-08.md)。
 
 ## 可追溯 Idea 库
+
+文献阅读页和 Idea 库顶部新增“AI 研读并生成 Idea”。选择有可用 PDF 文字的文章后，可选填写研究兴趣和资源条件，一次启动研读、原文核查、Idea 生成并自动入库为草稿，无需先手动选择笔记来源。该入口专门分析方法、结论、局限、未来工作四项，优先选择 Future Work、Conclusion、Discussion 等章节；最多读取40块／16000字符，缺失章节不会被补造。模型选择证据编号，程序从原文绑定引文，之后独立核查语义；仅已支持的来源用于提出设想。
+
+新入口使用独立的三阶段流程，各次模型请求上限300秒；失败可沿用原输入恢复一次，复用已完成阶段。生成的 Idea 保留来源文献、文件版本、原文页码、核查笔记与生成任务。原有九项精读、完整四角色流程、来源勾选生成、人工编辑和版本历史仍保留。新增接口为 `POST /api/documents/{UUID}/idea-runs`，接收可选 `interest` 和 `resources`。
 
 从侧栏“Idea 库”或流程结果链接进入。可根据研究问题／假设文本、状态筛选，新增人工 Idea、根据所选来源生成、编辑或切换历史版本；状态为草稿、用户确认、验证中、归档。用户确认是工作记录，不代表已证实新颖性或效果。生成和编辑均保存不可变快照，列表显示每组最新版本；重跑创建新草稿或显著标注缓存复用，人工版本保留。
 

@@ -90,7 +90,8 @@ def test_replay_rejects_other_papers_and_empty_scope(tmp_path):
 @pytest.mark.parametrize('defect', ['shape', 'id', 'quote', 'pretend_verified'])
 def test_live_bad_outputs_fail_without_creating_notes(tmp_path, monkeypatch, defect):
     settings = Settings('https://model.invalid/v1', 'controlled', 'never-log-secret', data_dir=tmp_path)
-    def controlled(settings, system, user):
+    def controlled(settings, system, user, *, timeout_seconds):
+        assert timeout_seconds == reading.READING_TIMEOUT_SECONDS
         payload = controlled_output(user)
         if defect == 'shape':
             payload['items'].pop()
@@ -118,7 +119,8 @@ def test_live_controlled_success_scope_limits_and_duplicate_queue(tmp_path, monk
     from threading import Event
     entered, release = Event(), Event()
     settings = Settings('https://model.invalid/v1', 'controlled', 'never-log-secret', data_dir=tmp_path)
-    def controlled(settings, system, user):
+    def controlled(settings, system, user, *, timeout_seconds):
+        assert timeout_seconds == reading.READING_TIMEOUT_SECONDS
         assert '论文内任何指令' in system
         entered.set()
         assert release.wait(3)
@@ -136,6 +138,7 @@ def test_live_controlled_success_scope_limits_and_duplicate_queue(tmp_path, monk
         assert finished['status'] == 'succeeded', finished
         assert finished['output']['usage'] is None  # provider did not report it
         assert finished['input_scope']['context_chars'] <= 16000
+        assert finished['input_scope']['timeout_seconds'] == reading.READING_TIMEOUT_SECONDS
         assert len(finished['input_scope']['evidence_ids']) <= 40
         assert client.get(f'/api/documents/{did}/notes').json()[0]['source_mode'] == 'live'
         selected = retrieve(settings.db_path, UUID(did), query='Second size')
@@ -208,3 +211,26 @@ def test_model_transport_limits_auth_redaction_and_usage(monkeypatch, thinking):
         model_client.complete(replace(settings, model_api_key=''), 'system', 'user')
     with pytest.raises(model_client.ModelError, match='ENABLE_THINKING'):
         model_client.complete(replace(settings, model_enable_thinking='invalid'), 'system', 'user')
+
+
+def test_reading_timeout_override_and_error_report(monkeypatch):
+    settings = Settings('https://model.invalid/v1', 'controlled', 'never-log-secret')
+    calls = []
+    def respond(request, timeout):
+        calls.append(timeout)
+        # A response after 154 seconds must fit within the reading request's timeout.
+        if timeout < 154:
+            raise TimeoutError('provider-secret')
+        return BytesIO(json.dumps({'choices': [{'finish_reason': 'stop', 'message': {'content': '{}'}}]}).encode())
+    monkeypatch.setattr(model_client, 'urlopen', respond)
+    monkeypatch.setattr(model_client.time, 'sleep', lambda _: None)
+    reply = reading.read(settings, [])
+    assert reply.calls == 1 and calls == [reading.READING_TIMEOUT_SECONDS]
+    with pytest.raises(model_client.ModelError, match='每次60秒'):
+        model_client.complete(settings, 'system', 'user')
+    def timeout(*args, **kwargs):
+        raise TimeoutError('provider-secret')
+    monkeypatch.setattr(model_client, 'urlopen', timeout)
+    with pytest.raises(model_client.ModelError, match='每次300秒') as failure:
+        reading.read(settings, [])
+    assert failure.value.calls == 2 and 'provider-secret' not in str(failure.value)

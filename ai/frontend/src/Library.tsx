@@ -1,18 +1,20 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import Reader from './Reader'
 import Notes from './Notes'
 import Duplicates from './Duplicates'
 import Bibliography from './Bibliography'
-import { errorMessage, papers, request, result, type Evidence, type Paper, type Result } from './libraryApi'
+import ReadingOverview from './ReadingOverview'
+import LibraryFilters, { emptyFilters } from './LibraryFilters'
+import { activityChanged, statusLabels } from './readingActivity'
+import { errorMessage, lines, metadataFields, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
 
-const emptyFilters = { q: '', title: '', author: '', abstract: '', keyword: '', tag: '', reading_status: '' }
-const labels = { q: '关键词', title: '题目', author: '作者', abstract: '摘要', keyword: '论文关键词', tag: '标签' }
-const statuses: Record<string, string> = { unread: '未读', reading: '阅读中', read: '已读' }
-type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; reading_status: string; doi: string; year: string }
+const statuses: Record<string, string> = statusLabels
+type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; doi: string; year: string }
 const toDraft = (paper:Paper):Draft=>({title:paper.title,authors:paper.authors.join('\n'),abstract:paper.abstract,
-  keywords:paper.keywords.join('\n'),tags:paper.tags.join('\n'),reading_status:paper.reading_status,doi:paper.doi,year:paper.year===null?'':String(paper.year)})
+  keywords:paper.keywords.join('\n'),tags:paper.tags.join('\n'),doi:paper.doi,year:paper.year===null?'':String(paper.year)})
+const metadataLabels = { title: '题目', authors: '作者', keywords: '关键词' }
 
-export default function Library() {
+export default function Library({ active }: { active: boolean }) {
   const [filters, setFilters] = useState(emptyFilters)
   const [removed, setRemoved] = useState(false)
   const [items, setItems] = useState<Paper[]>([])
@@ -21,37 +23,96 @@ export default function Library() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [dayRefresh, setDayRefresh] = useState(0)
+  const [statusError, setStatusError] = useState('')
   const [selected, setSelected] = useState<Paper | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [{draft, filled}, setEditor] = useState<{draft: Draft | null; filled: MetadataField[]}>({draft:null, filled:[]})
+  const setDraft = (value: Draft | null) => setEditor(current => ({ ...current, draft: value }))
   const [documentId, setDocumentId] = useState('')
-  const [report, setReport] = useState<Result | null>(null)
+  const [loadedReport, setReport] = useState<Result | null>(null)
+  const report = loadedReport?.document.id === documentId ? loadedReport : null
   const [reportError, setReportError] = useState('')
   const [evidence, setEvidence] = useState<Evidence | null>(null)
+  const [preview, setPreview] = useState<{ documentId: string; mode: 'local' | 'ai'; data: MetadataPreview } | null>(null)
+  const [metadataError, setMetadataError] = useState('')
+  const aiRequest = useRef<AbortController | null>(null)
+  const [aiBusy, setAiBusy] = useState(false)
+  const metadata = preview?.documentId === documentId ? preview.data : report?.report.metadata
+  const savedMetadata = selected ? toDraft(selected) : null
+  const localMetadata = preview?.mode === 'local' && preview.documentId === documentId ? preview.data : report?.report.metadata
+  const aiFields = metadataFields.filter(field => draft && savedMetadata && !draft[field].trim() && !savedMetadata[field].trim()
+    && !localMetadata?.candidates[field]?.some(item => item.status === 'ready'))
+  const [focused, setFocused] = useState(false)
+  const sourcePane = useRef<HTMLElement>(null)
+  const workbenchHeader = useRef<HTMLElement>(null)
+  const enterWorkbench = useRef(false)
+
+  useLayoutEffect(() => {
+    const target = workbenchHeader.current
+    if (!enterWorkbench.current || !target) return
+    enterWorkbench.current = false
+    target.scrollIntoView({ block: 'start' })
+  })
+
+  useLayoutEffect(() => {
+    setAiBusy(false)
+    return () => { aiRequest.current?.abort(); aiRequest.current = null }
+  }, [documentId])
+
+  function jumpToEvidence(block: Evidence) {
+    setEvidence({ ...block })
+    const pane = sourcePane.current
+    if (pane && getComputedStyle(pane).position !== 'sticky') pane.scrollIntoView({ block: 'start' })
+  }
 
   useEffect(() => {
-    let active = true
+    if (!filters.read_on) return
+    const reload = () => setDayRefresh(value => value + 1)
+    window.addEventListener(activityChanged, reload)
+    return () => window.removeEventListener(activityChanged, reload)
+  }, [filters.read_on])
+
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const params = new URLSearchParams({ removed: String(removed) })
+    for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
     setLoading(true); setError('')
-    const params = new URLSearchParams({ ...filters, removed: String(removed) })
-    void papers(params.toString()).then(value => { if (active) setItems(value) })
-      .catch(e => { if (active) setError(errorMessage(e)) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [filters, removed, refresh])
+    const timer = window.setTimeout(() => {
+      void papers(params.toString(), signal).then(value => { if (!signal.aborted) setItems(value) })
+        .catch(e => { if (!signal.aborted) setError(errorMessage(e)) })
+        .finally(() => { if (!signal.aborted) setLoading(false) })
+    }, Object.values(filters).some(Boolean) ? 160 : 0)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [active, filters, removed, refresh, dayRefresh])
 
   useEffect(() => {
     let active = true
-    setReport(null); setEvidence(null); setReportError('')
+    setReport(null); setEvidence(null); setReportError(''); setMetadataError(''); setPreview(null)
     if (documentId) void request('/api/documents/' + documentId).then(data => {
       if (active) setReport(result(data))
     }).catch(e => { if (active) setReportError(errorMessage(e)) })
     return () => { active = false }
   }, [documentId])
 
-  function choose(paper: Paper) {
+  async function reextract() {
+    setBusy(true); setReportError('')
+    try {
+      const fresh = result(await request(`/api/documents/${documentId}/reextract`, { method: 'POST' }))
+      setReport(fresh)
+      setSelected(paper => paper && { ...paper, documents: paper.documents.map(doc => doc.id === fresh.document.id ? fresh.document : doc) })
+    } catch (e) { setReportError(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
+  function choose(paper: Paper, attachmentId = paper.documents[0]?.id ?? '') {
+    enterWorkbench.current = true
     setSelected(paper)
+    setStatusError('')
     setEvidence(null)
-    setDraft(toDraft(paper))
-    setDocumentId(paper.documents[0]?.id ?? '')
+    setEditor({ draft: toDraft(paper), filled: [] })
+    setDocumentId(attachmentId)
     setNotice('')
   }
 
@@ -63,7 +124,7 @@ export default function Library() {
       setFilters(emptyFilters); setRemoved(false)
       const all = await papers('removed=false')
       const owner = all.find(p => p.documents.some(d => d.id === data.document.id))
-      if (owner) { choose(owner); setDocumentId(data.document.id) }
+      if (owner) choose(owner, data.document.id)
       else setSelected(null)
       setRefresh(v => v + 1)
       setNotice(owner ? data.reused ? '检测到相同SHA256，已复用原文件版本；没有创建重复附件。' : '文件已入库，请核对解析覆盖及元数据候选。' : '同文件已在移除区，请在移除区选择恢复。')
@@ -71,17 +132,90 @@ export default function Library() {
     finally { setBusy(false) }
   }
 
+  function fillDraft(values: Partial<Record<MetadataField, string[]>>) {
+    if (!selected) return
+    const saved = toDraft(selected)
+    setEditor(current => {
+      if (!current.draft) return current
+      const next = { ...current.draft }
+      const changed: MetadataField[] = []
+      for (const field of metadataFields) {
+        if (!saved[field].trim() && !next[field].trim() && values[field]) {
+          next[field] = values[field].join(field === 'title' ? ' ' : '\n')
+          changed.push(field)
+        }
+      }
+      return { draft: next, filled: changed }
+    })
+  }
+
+  async function fillFromPdf() {
+    setBusy(true); setMetadataError('')
+    setPreview(null)
+    try {
+      const data = await requestMetadata(`/api/documents/${documentId}/metadata`)
+      setPreview({ documentId, mode: 'local', data })
+      fillDraft(Object.fromEntries(metadataFields.flatMap(field => {
+        const candidate = data.candidates[field]?.find(value => value.status === 'ready')
+        return candidate ? [[field, candidate.values]] : []
+      })))
+    } catch (e) { setMetadataError(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
+  async function identifyWithAI() {
+    if (aiRequest.current || !aiFields.length) return
+    const controller = new AbortController()
+    aiRequest.current = controller
+    setAiBusy(true); setMetadataError(''); setPreview(null)
+    try {
+      const data = await requestMetadata(`/api/documents/${documentId}/metadata/ai`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: aiFields }),
+        signal: controller.signal,
+      })
+      if (aiRequest.current === controller) {
+        setEditor(current => ({ ...current, filled: [] }))
+        setPreview({ documentId, mode: 'ai', data })
+      }
+    } catch (e) {
+      if (aiRequest.current === controller) setMetadataError(errorMessage(e))
+    } finally {
+      if (aiRequest.current === controller) {
+        aiRequest.current = null
+        setAiBusy(false)
+      }
+    }
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault()
     if (!selected || !draft) return
     setBusy(true); setError(''); setNotice('')
     try {
-      const lines = (value: string) => value.split('\n').map(v => v.trim()).filter(Boolean)
       if(draft.year.trim()&&!/^[1-9]\d{3}$/.test(draft.year.trim()))throw Error('年份须为四位整数；未知请留空')
-      await request('/api/papers/' + selected.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...draft, year:draft.year.trim()?Number(draft.year):null, authors: lines(draft.authors), keywords: lines(draft.keywords), tags: lines(draft.tags) }) })
-      await refreshSelection(); setNotice('元数据已保存。')
+      const values = { ...draft, year: draft.year.trim() ? Number(draft.year) : null,
+        authors: lines(draft.authors), keywords: lines(draft.keywords), tags: lines(draft.tags) }
+      await saveFields(selected, values)
+      setDraft(toDraft({ ...selected, ...values }))
+      setNotice('元数据已保存。')
     } catch (e) { setError(errorMessage(e)) }
+    finally { setBusy(false) }
+  }
+
+  async function saveFields(paper: Paper, values: Partial<Paper>) {
+    await request('/api/papers/' + paper.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(values) })
+    setSelected({ ...paper, ...values })
+    setRefresh(v => v + 1)
+  }
+
+  async function changeStatus(reading_status: string) {
+    if (!selected) return
+    setBusy(true); setStatusError('')
+    try { await saveFields(selected, { reading_status }) }
+    catch (e) { setStatusError(errorMessage(e)) }
     finally { setBusy(false) }
   }
 
@@ -91,7 +225,7 @@ export default function Library() {
     // Undo can restore the currently open attachment to a different visibility group.
     const other = documentId&&!owner ? await papers('removed='+String(!removed)) : []
     const fresh = owner ?? other.find(p=>p.documents.some(d=>d.id===documentId)) ?? all.find(p=>p.id===selected?.id)
-    setItems(fresh&&fresh.removed!==removed?other:all);setRefresh(v=>v+1)
+    setRefresh(v => v + 1)
     if(fresh&&fresh.removed!==removed)setRemoved(fresh.removed)
     if(fresh){setSelected(fresh);setDraft(toDraft(fresh));if(!documentId)setDocumentId(fresh.documents[0]?.id??'')}
     else{setSelected(null);setDraft(null);setDocumentId('')}
@@ -108,72 +242,154 @@ export default function Library() {
     finally { setBusy(false) }
   }
 
-  return <section className="library-panel" aria-label="文献库">
-    <div className="panel-header"><h2>我的文献</h2>
-      <label className="upload-button">{busy ? '处理中…' : '上传 PDF'}
+  function showLibrary(values: Partial<typeof emptyFilters> = {}) {
+    setRemoved(false)
+    setFilters({ ...emptyFilters, ...values })
+  }
+
+  function toggleRemoved(value: boolean) {
+    setRemoved(value)
+    setFilters({ ...emptyFilters })
+  }
+
+  return <section aria-label="文献库">
+    <header className="page-header">
+      <h1>文献库</h1>
+      <label className="upload-button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4" /></svg>
+        {busy ? '处理中…' : '上传 PDF'}
         <input aria-label="上传 PDF" type="file" accept="application/pdf,.pdf" disabled={busy} onChange={e => {
           const file = e.target.files?.[0]; if (file) void upload(file); e.target.value = ''
-        }} /></label>
-    </div>
-    <div className="library-body">
-      <Bibliography items={items} selected={selected} disabled={busy||loading} onImported={()=>{setFilters(emptyFilters);setRemoved(false);setRefresh(v=>v+1)}}
-        onChoose={async id=>{const all=await papers('removed=false');const paper=all.find(p=>p.id===id);if(!paper)throw Error('导入条目已移除或合并，请刷新文献库');setFilters(emptyFilters);setRemoved(false);choose(paper);setRefresh(v=>v+1)}}/>
-      <p className="muted">关键词筛选使用文本匹配，不是语义检索。多个条件同时满足才显示。</p>
-      <div className="filters">{Object.entries(labels).map(([key, label]) =>
-        <label key={key}>{label}<input aria-label={label+'筛选'} value={filters[key as keyof typeof labels]}
-          onChange={e => setFilters(v => ({ ...v, [key]: e.target.value }))} /></label>)}
-        <label>阅读状态<select aria-label="阅读状态筛选" value={filters.reading_status} onChange={e => setFilters(v => ({ ...v, reading_status: e.target.value }))}>
-          <option value="">全部</option>{Object.entries(statuses).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+        }} />
+      </label>
+    </header>
+    <ReadingOverview active={active} refresh={refresh} selectedDate={filters.read_on}
+      selectedStatus={removed ? '' : filters.reading_status}
+      onDate={read_on => showLibrary({ read_on })} onStatus={reading_status => showLibrary({ reading_status })} />
+    <div className="library-panel library-body">
+      <div className="collection-header">
+        <h2>{removed ? '移除区' : '我的文献'} <small>{loading ? '…' : items.length}</small></h2>
+        <label className="removed-control"><input type="checkbox" checked={removed} onChange={e => toggleRemoved(e.target.checked)} />显示移除区</label>
       </div>
-      <label><input type="checkbox" checked={removed} onChange={e => setRemoved(e.target.checked)} />显示移除区</label>
-      <button onClick={() => { setFilters(emptyFilters); setRefresh(v => v + 1) }}>清除筛选 / 刷新</button>
+      <LibraryFilters filters={filters} onChange={setFilters} removed={removed} onRemoved={toggleRemoved}
+        onReset={() => { showLibrary(); setRefresh(v => v + 1) }} />
+      <Bibliography items={items} selected={selected} disabled={busy||loading} onImported={() => { showLibrary(); setRefresh(v => v + 1) }}
+        onChoose={async id=>{const all=await papers('removed=false');const paper=all.find(p=>p.id===id);if(!paper)throw Error('导入条目已移除或合并，请刷新文献库');setFilters(emptyFilters);setRemoved(false);choose(paper);setRefresh(v=>v+1)}}/>
       {error && <p role="alert" className="error-message">{error} <button onClick={() => setRefresh(v => v + 1)}>重试列表</button></p>}
       {notice && <p role="status">{notice}</p>}
-      {loading ? <p role="status">正在加载文献…</p> : error ? null : items.length === 0 ? <p>暂无符合条件的文献。</p> :
-        <ul className="paper-list">{items.map(paper => <li key={paper.id}>
-          <button disabled={busy} onClick={() => choose(paper)}>{paper.title || '题目未提供'}</button>
-          <span>{paper.authors.join('、') || '作者未提供'} · {statuses[paper.reading_status]} · {paper.documents.length} 个文件版本</span>
-          <button disabled={busy} onClick={() => void changeVisibility(paper)}>{paper.removed ? '恢复' : '移除'}</button>
+      {loading ? <p role="status">正在加载文献…</p> : error ? null : items.length === 0 ? <div className="empty-library">
+        <svg viewBox="0 0 64 52" aria-hidden="true">
+          <path d="M9 15h45v31H9z" fill="var(--soft)" stroke="currentColor" strokeWidth="2" />
+          <path d="M15 39V8h21l7 7v24M23 20h12m-12 6h9" fill="white" stroke="currentColor" strokeWidth="2"/>
+          <path d="M4 29h18l4 6h12l4-6h18l-5 18H9z" fill="#d4e9e1" stroke="currentColor" strokeWidth="2"/>
+        </svg>
+        <h3>{removed ? '移除区暂无匹配的文献' : Object.values(filters).some(Boolean) ? '暂无符合条件的文献' : '还没有文献'}</h3>
+        <p className="muted">{removed || Object.values(filters).some(Boolean) ? '试试调整筛选条件。' : '上传第一篇 PDF，或从 BibTeX、RIS 文件导入文献信息。'}</p>
+      </div> :
+        <ul className="paper-list library-paper-list">{items.map(paper => <li key={paper.id} aria-current={selected?.id === paper.id ? 'true' : undefined}>
+          <svg className="file-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 2h9l5 5v15H5z M14 2v6h5M9 12h6m-6 4h4"/>
+          </svg>
+          <div>
+            <button className="paper-title" disabled={busy} onClick={() => choose(paper)}>{paper.title || paper.documents[0]?.original_name || '题目未提供'}</button>
+            <span>{paper.authors.join('、') || '作者未提供'}{paper.year && ' · ' + paper.year} · {paper.documents.length ? paper.documents.length + ' 个文件版本' : '仅元数据'}</span>
+          </div>
+          <span className={'paper-status ' + paper.reading_status}>{statuses[paper.reading_status]}</span>
+          <button className="paper-action" disabled={busy} onClick={() => void changeVisibility(paper)}>{paper.removed ? '恢复' : '移除'}</button>
         </li>)}</ul>}
       {selected && draft && <div className="paper-detail">
-        <h2>文献信息</h2>
-        <form onSubmit={e => void save(e)}>
-          {(['title', 'authors', 'abstract', 'keywords', 'tags'] as const).map(key => <label key={key}>
-            {{ title: '题目', authors: '作者（每行一个）', abstract: '摘要', keywords: '关键词（每行一个）', tags: '标签（每行一个）' }[key]}
-            <textarea aria-label={'编辑'+key} value={draft[key]} onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
-          </label>)}
-          <label>DOI（未知留空）<input aria-label="编辑doi" value={draft.doi} maxLength={300} onChange={e=>setDraft({...draft,doi:e.target.value})}/></label>
-          <label>出版年份（未知留空）<input aria-label="编辑year" inputMode="numeric" value={draft.year} maxLength={4} onChange={e=>setDraft({...draft,year:e.target.value})}/></label>
-          <p>DOI和年份由用户核对；候选匹配只检查DOI形态，不联网验证注册信息。</p>
-          {Object.entries(selected.identifiers).map(([key,values])=><p key={key}>导入标识符 {key}：{values.join('；')}</p>)}
-          <label>阅读状态<select value={draft.reading_status} onChange={e => setDraft({ ...draft, reading_status: e.target.value })}>
-            {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          <button disabled={busy} type="submit">保存元数据</button>
-        </form>
-        <Duplicates key={selected.id} paperId={selected.id} refresh={refresh} disabled={busy||JSON.stringify(draft)!==JSON.stringify(toDraft(selected))} onChanged={refreshSelection}/>
-        <label>文件版本<select aria-label="文件版本" value={documentId} onChange={e => { setEvidence(null); setDocumentId(e.target.value) }}>
-          {selected.documents.map(doc => <option key={doc.id} value={doc.id}>原文件v{doc.version} · {doc.original_name} · {doc.paper_id===selected.id?'当前条目':'合并来源 '+doc.paper_id.slice(0,8)} · {doc.parse_status}</option>)}</select></label>
-        {!documentId && <p>此文献没有原文件。</p>}
-        {documentId && <>
-          {reportError ? <p role="alert">{reportError}</p> : !report ? <p>正在加载解析报告…</p> : <>
-            <p>解析覆盖：{report.report.status} {report.report.error}</p>
-            {report.report.warnings.map((warning, i) => <p key={i} className="configuration-warning">{warning}</p>)}
-            <p>元数据候选（未确认）：{report.report.metadata_candidates.title ?? '标题未提供'} / {report.report.metadata_candidates.author ?? '作者未提供'}</p>
-            {report.report.metadata_candidates.title && <button onClick={() => setDraft({ ...draft, title: report.report.metadata_candidates.title ?? '' })}>采用标题候选</button>}
-            {report.report.metadata_candidates.author && <button onClick={() => setDraft({ ...draft, authors: report.report.metadata_candidates.author ?? '' })}>采用作者候选</button>}
+        <header ref={workbenchHeader} className="reading-header">
+          <div>
+            <p className="eyebrow">研读工作台</p>
+            <h2>{selected.title || '题目未提供'}</h2>
+          </div>
+          <label className="quick-status">阅读状态 · 自动保存<select aria-label="阅读状态" value={selected.reading_status} disabled={busy}
+            onChange={e => void changeStatus(e.target.value)}>
+            {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          {statusError && <p role="alert" className="error-message">{statusError}</p>}
+          <label>文件版本<select aria-label="文件版本" value={documentId} disabled={busy} onChange={e => { setEvidence(null); setDocumentId(e.target.value) }}>
+            {selected.documents.map(doc => <option key={doc.id} value={doc.id}>原文件v{doc.version} · {doc.original_name} · {doc.paper_id===selected.id?'当前条目':'合并来源 '+doc.paper_id.slice(0,8)} · {doc.parse_status}</option>)}</select></label>
+          {!documentId && <p>此文献没有原文件。</p>}
+        </header>
+        {documentId && <div className={focused ? 'reading-workbench is-focused' : 'reading-workbench'}>
+          <section ref={sourcePane} className="reading-source" aria-label="原文 PDF">
+            <header className="reading-source-header">
+              <h3>原文 PDF</h3>
+              <button type="button" aria-controls="reading-analysis" aria-expanded={!focused} onClick={() => setFocused(value => !value)}>
+                {focused ? '显示笔记' : '专注阅读'}
+              </button>
+            </header>
+            <Reader key={documentId} documentId={documentId} selected={evidence} fitWidth />
+          </section>
+          <div id="reading-analysis" className="reading-analysis" hidden={focused}>
+            <section className="reading-evidence" aria-label="原文证据">
+              <h3>原文证据</h3>
+              <p className="muted">选择一条证据，在 PDF 中查看对应位置。</p>
+              {reportError && <p role="alert">{reportError}</p>}
+              {!report && !reportError && <p role="status">正在加载原文证据…</p>}
+              {report?.evidence.length === 0 && <p>没有可靠证据块，请查看文献信息中的解析报告。</p>}
+              {!!report?.evidence.length && <ul className="evidence-list">{report.evidence.map(block => <li key={block.id}>
+                <button data-evidence-id={block.id} aria-current={evidence?.id === block.id ? 'true' : undefined} onClick={() => jumpToEvidence(block)}>
+                  <strong>第 {block.physical_page} 页</strong> · {block.text}
+                </button>
+              </li>)}</ul>}
+            </section>
+            <Notes key={documentId} documentId={documentId} extraction={report} extractionError={reportError}
+              extractionBusy={busy} onReextract={reextract} onEvidence={id => {
+              const block = report?.evidence.find(b => b.id === id)
+              if (block) jumpToEvidence(block)
+              else setReportError('引用证据尚未载入或已缺失，请重新选择文件版本')
+            }} />
+          </div>
+        </div>}
+        <details className="reading-metadata" key={selected.id} open={!documentId || undefined}>
+          <summary>文献信息、解析报告与去重</summary>
+          {documentId && <>
+            {reportError ? <p role="alert">{reportError}</p> : !report ? <p>正在加载解析报告…</p> : <>
+              <p>解析覆盖：{report.report.status} {report.report.error}</p>
+              {report.report.warnings.map((warning, i) => <p key={i} className="configuration-warning">{warning}</p>)}
+            </>}
+            <button type="button" disabled={busy} onClick={() => void fillFromPdf()}>从当前 PDF 补填空白字段</button>
+            {(aiFields.length > 0 || aiBusy) && <>
+              <p id="metadata-ai-disclosure">点击 AI 识别会将当前 PDF 首页最多 6000 个字符的可选文字和待识别字段发送给已配置的模型服务。结果需人工确认。</p>
+              <button type="button" disabled={busy || aiBusy} aria-describedby="metadata-ai-disclosure" onClick={() => void identifyWithAI()}>
+                {aiBusy ? 'AI 识别中…' : 'AI 识别空白字段'}
+              </button>
+            </>}
+            {metadataError && <p className="metadata-error" role="alert">{metadataError}</p>}
+            {preview?.documentId === documentId && metadata && <p className="metadata-outcome" role="status">
+              {filled.length ? `已补填${filled.map(field => metadataLabels[field]).join('、')}，核对后保存。`
+                : preview.mode === 'local' && Object.values(metadata.candidates).some(list => list.some(value => value.status === 'ready'))
+                  ? '可补填的字段已有内容，草稿保持原样。'
+                  : Object.keys(metadata.candidates).length ? '仅有待人工确认的候选。' : '未提取到候选。'}
+            </p>}
+            {metadata?.error && <p>{metadata.error}</p>}
+            {metadataFields.flatMap(field => (metadata?.candidates[field] ?? []).map(candidate => <p key={field+candidate.source}>
+              {metadataLabels[field]} · {candidate.source === 'ai' ? 'AI 首页识别' : candidate.source === 'embedded' ? 'PDF 内嵌' : 'PDF 首页'}
+              {candidate.status === 'review' ? ' · 待人工确认' : ''}：{candidate.values.join('；')}
+              {candidate.evidence && <q>{candidate.evidence}</q>}
+              {candidate.status === 'review' && <button type="button"
+                disabled={busy || !!draft[field].trim() || !!savedMetadata?.[field].trim()}
+                onClick={() => fillDraft({ [field]: candidate.values })}>采用候选</button>}
+            </p>))}
+            {!Object.keys(metadata?.candidates ?? {}).length && !preview && report &&
+              (report.report.metadata_candidates.title || report.report.metadata_candidates.author) &&
+              <p>旧解析候选：{report.report.metadata_candidates.title ?? '标题未提供'} / {report.report.metadata_candidates.author ?? '作者未提供'}。可从当前 PDF 重新提取。</p>}
           </>}
-          <Reader key={documentId} documentId={documentId} selected={evidence} />
-          <Notes key={'notes-'+documentId} documentId={documentId} onEvidence={id => {
-            const block = report?.evidence.find(b => b.id === id)
-            if (block) setEvidence({ ...block })
-            else setReportError('引用证据尚未载入或已缺失，请重新选择文件版本')
-          }} />
-          <h3>原文证据</h3>
-          {report?.evidence.length === 0 && <p>没有可靠证据块，请查看解析限制。</p>}
-          <ul className="evidence-list">{report?.evidence.map(block => <li key={block.id}>
-            <button data-evidence-id={block.id} onClick={() => setEvidence({ ...block })}>第 {block.physical_page} 页 · {block.text}</button>
-          </li>)}</ul>
-        </>}
+          <form onSubmit={e => void save(e)}>
+            {(['title', 'authors', 'abstract', 'keywords', 'tags'] as const).map(key => <label key={key}>
+              {{ title: '题目', authors: '作者（每行一个）', abstract: '摘要', keywords: '关键词（每行一个）', tags: '标签（每行一个）' }[key]}
+              <textarea aria-label={'编辑'+key} value={draft[key]} onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
+            </label>)}
+            <label>DOI（未知留空）<input aria-label="编辑doi" value={draft.doi} maxLength={300} onChange={e=>setDraft({...draft,doi:e.target.value})}/></label>
+            <label>出版年份（未知留空）<input aria-label="编辑year" inputMode="numeric" value={draft.year} maxLength={4} onChange={e=>setDraft({...draft,year:e.target.value})}/></label>
+            <p>DOI和年份由用户核对；候选匹配只检查DOI形态，不联网验证注册信息。</p>
+            {Object.entries(selected.identifiers).map(([key,values])=><p key={key}>导入标识符 {key}：{values.join('；')}</p>)}
+            <button disabled={busy} type="submit">保存元数据</button>
+          </form>
+          <Duplicates key={selected.id} paperId={selected.id} refresh={refresh} disabled={busy||JSON.stringify(draft)!==JSON.stringify(toDraft(selected))} onChanged={refreshSelection}/>
+        </details>
       </div>}
     </div>
   </section>

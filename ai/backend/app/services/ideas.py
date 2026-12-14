@@ -8,7 +8,7 @@ from app.agents.ideas import IdeaDraft, SourceChoice
 from app.config import Settings
 from app.schemas import Idea
 from app.services.reading_runs import note_from_row
-from app.services.retrieval import context
+from app.services.retrieval import context, idea_context
 
 
 def from_row(row) -> Idea:
@@ -68,7 +68,7 @@ def available(settings: Settings) -> list[dict]:
     return result
 
 
-def inputs(settings: Settings, choices: list[SourceChoice]) -> tuple[list[dict], list[dict], list[str]]:
+def inputs(settings: Settings, choices: list[SourceChoice], *, focus_document_id: UUID | None = None) -> tuple[list[dict], list[dict], list[str]]:
     pairs = [(choice.note_id, choice.item_id) for choice in choices]
     if not 1 <= len(pairs) <= 6 or len(set(pairs)) != len(pairs):
         raise ValueError('请选择1—6个不重复的已支持来源')
@@ -87,7 +87,9 @@ def inputs(settings: Settings, choices: list[SourceChoice]) -> tuple[list[dict],
     for document_id in sorted(documents):
         keys = [UUID(key) for value in facts if value['document_id'] == document_id for key in value['evidence_ids']]
         anchors.update(str(key) for key in keys)
-        for block in context(settings.db_path, UUID(document_id), keys):
+        selected_context = (idea_context(settings.db_path, UUID(document_id), keys)
+                            if str(focus_document_id) == document_id else context(settings.db_path, UUID(document_id), keys))
+        for block in selected_context:
             blocks[str(block.id)] = block
     selected = [block for key, block in blocks.items() if key in anchors]
     remaining = 16000-sum(len(block.text) for block in selected)

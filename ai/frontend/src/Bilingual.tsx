@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { errorMessage, record, request, result, type Evidence } from './libraryApi'
+import { strings, errorMessage, record, request, result, type Evidence } from './libraryApi'
 
 type Term={source:string;target:string}
 type Preview={confirmation_token:string;configuration:{configured:boolean;missing:string[];errors:string[];service:string|null;model:string|null};
   target:string;scope:string;glossary:Term[];warning:string;blocks:{evidence_id:string;physical_page:number;section:string|null;text:string;cached:boolean;will_send:boolean;preservation:string|null;protected_count:number}[]}
 type Translation={results:{evidence_id:string;document_id:string;physical_page:number;source:string;translation:string;status:string;target:string;model:string|null;service:string|null;
   cached:boolean;created_at:string;protected_count:number;terms:string[]}[];api_calls:number;usage:Record<string,unknown>|null;elapsed_ms:number;target:string;warning:string}
-const strings=(value:unknown):value is string[]=>Array.isArray(value)&&value.every(v=>typeof v==='string')
 const optionalString=(value:unknown):value is string|null=>value===null||typeof value==='string'
 function preview(value:unknown):Preview {
   if(!record(value)||typeof value.confirmation_token!=='string'||!record(value.configuration)||typeof value.configuration.configured!=='boolean'
