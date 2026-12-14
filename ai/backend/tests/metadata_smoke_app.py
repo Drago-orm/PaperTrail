@@ -12,6 +12,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from app import db
+from app.agents import assistant
 from app.agents.client import Completion
 from app.config import PROJECT_ROOT, Settings
 from app.main import create_app
@@ -57,6 +58,18 @@ def complete_metadata(_settings, _prompt, user):
     ]}), None, 1)
 
 
+def answer_question(_settings, _prompt, user):
+    data = json.loads(user)
+    line = data['lines'][-1]
+    if line['text'] == 'Second page proof':
+        assert line['page'] == 2 and data['lines'][0]['text'] == 'Legacy PDF text'
+        answer = '第二页给出了证据。' if not data['history'] else '追问仍指向第二页。'
+    else:
+        time.sleep(0.7)
+        answer = '旧附件的回答'
+    return Completion(json.dumps({'answer': answer, 'citations': [line['line']]}), None, 1)
+
+
 if __name__ == '__main__':
     with TemporaryDirectory(prefix='papertrail-metadata-') as directory:
         settings = Settings('https://stub.invalid/v1', 'isolated-stub', 'fixture-key', data_dir=Path(directory))
@@ -68,5 +81,5 @@ if __name__ == '__main__':
         def smoke_fixtures():
             return fixtures
 
-        with patch.object(pdf_metadata, 'complete', complete_metadata):
+        with patch.object(pdf_metadata, 'complete', complete_metadata), patch.object(assistant, 'complete', answer_question):
             uvicorn.run(app, host='127.0.0.1', port=18018, access_log=False)

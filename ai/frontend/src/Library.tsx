@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import Reader from './Reader'
+import ReadingAssistant from './ReadingAssistant'
 import Notes from './Notes'
 import Duplicates from './Duplicates'
+import DeletePaperDialog from './DeletePaperDialog'
 import Bibliography from './Bibliography'
 import ReadingOverview from './ReadingOverview'
 import LibraryFilters, { emptyFilters } from './LibraryFilters'
 import { activityChanged, statusLabels } from './readingActivity'
-import { errorMessage, getPaper, lines, metadataFields, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
+import { errorMessage, getPaper, lines, metadataFields, paperDeleted, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
 
 const statuses: Record<string, string> = statusLabels
 type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; doi: string; year: string }
@@ -17,6 +19,7 @@ const metadataLabels = { title: '题目', authors: '作者', keywords: '关键�
 export default function Library({ active, workbench, targetId }: { active: boolean; workbench: boolean; targetId: string }) {
   const [filters, setFilters] = useState(emptyFilters)
   const [removed, setRemoved] = useState(false)
+  const [deleting, setDeleting] = useState<Paper | null>(null)
   const [items, setItems] = useState<Paper[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -247,13 +250,18 @@ export default function Library({ active, workbench, targetId }: { active: boole
     else{setSelected(null);setDraft(null);setDocumentId('')}
   }
 
+  function removeFromList(paper: Paper, message: string) {
+    if (selected?.id === paper.id) { setSelected(null); setDraft(null); setDocumentId('') }
+    setItems(current => current.filter(item => item.id !== paper.id))
+    setRefresh(v => v + 1)
+    setNotice(message)
+  }
+
   async function changeVisibility(paper: Paper) {
     setBusy(true); setError('')
     try {
       await request(`/api/papers/${paper.id}/visibility?removed=${!paper.removed}`, { method: 'PUT' })
-      if (selected?.id === paper.id) { setSelected(null); setDraft(null); setDocumentId('') }
-      setRefresh(v => v + 1)
-      setNotice(paper.removed ? '所选文献已恢复。' : '所选文献已移至移除区，可恢复；原文件及证据仍保留。')
+      removeFromList(paper, paper.removed ? '所选文献已恢复。' : '所选文献已移至移除区，可恢复。原文件及证据仍保留。')
     } catch (e) { setError(errorMessage(e)) }
     finally { setBusy(false) }
   }
@@ -265,6 +273,7 @@ export default function Library({ active, workbench, targetId }: { active: boole
 
   function toggleRemoved(value: boolean) {
     setRemoved(value)
+    setNotice('')
     setFilters({ ...emptyFilters })
   }
 
@@ -313,7 +322,15 @@ export default function Library({ active, workbench, targetId }: { active: boole
           </div>
           <span className={'paper-status ' + paper.reading_status}>{statuses[paper.reading_status]}</span>
           <button className="paper-action" disabled={busy} onClick={() => void changeVisibility(paper)}>{paper.removed ? '恢复' : '移除'}</button>
+          {removed && paper.removed && <button className="paper-action delete-paper" disabled={busy}
+            onClick={() => setDeleting(paper)}>永久删除</button>}
         </li>)}</ul>}
+      {deleting && <DeletePaperDialog paperId={deleting.id} onCancel={() => setDeleting(null)} onDeleted={cleanupPending => {
+        removeFromList(deleting, cleanupPending
+          ? '文献记录已删除。部分文件仍被占用，请释放文件并重启后端，系统会重试清理。' : '文献已永久删除。')
+        window.dispatchEvent(new CustomEvent(paperDeleted, { detail: deleting }))
+        setDeleting(null)
+      }} />}
     </div>
     </section>
     <section aria-label="研读工作台" hidden={!workbench} className="library-panel library-body">
@@ -343,12 +360,14 @@ export default function Library({ active, workbench, targetId }: { active: boole
             <header className="reading-source-header">
               <h3>原文 PDF</h3>
               <button type="button" aria-controls="reading-analysis" aria-expanded={!focused} onClick={() => setFocused(value => !value)}>
-                {focused ? '显示笔记' : '专注阅读'}
+                {focused ? '显示助手与笔记' : '专注阅读'}
               </button>
             </header>
             <Reader key={documentId} documentId={documentId} selected={evidence} fitWidth />
           </section>
           <div id="reading-analysis" className="reading-analysis" hidden={focused}>
+            <ReadingAssistant key={'assistant-' + documentId} title={selected.title} report={report}
+              reportError={reportError} onEvidence={jumpToEvidence} />
             <section className="reading-evidence" aria-label="原文证据">
               <h3>原文证据</h3>
               <p className="muted">选择一条证据，在 PDF 中查看对应位置。</p>

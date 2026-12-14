@@ -129,6 +129,19 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0 7px 0 0; vertical-
 .library-paper-list .paper-title { color: var(--ink); padding: 0; text-align: left; font-size: 15px; font-weight: 600; max-width: 100%; }
 .library-paper-list .paper-title:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; background: none; color: var(--accent); }
 .library-paper-list .paper-action { padding: 6px; color: var(--muted); flex: none; }
+.library-paper-list .delete-paper { color: #a33830; }
+.library-paper-list .delete-paper:hover:not(:disabled) { background: #fdf0ee; }
+.delete-dialog {
+  width: min(440px, calc(100vw - 32px)); padding: 24px; color: var(--ink);
+  border: 0; border-radius: var(--radius); box-shadow: 0 18px 70px #1c323038;
+}
+.delete-dialog::backdrop { background: #10262466; }
+.delete-dialog strong { display: block; margin: 14px 0; padding: 10px 12px; background: var(--soft); border-radius: 8px; }
+.delete-dialog p { margin-top: 10px; }
+.delete-dialog footer { display: flex; gap: 8px; justify-content: end; margin-top: 20px; }
+.delete-dialog button { margin: 0; }
+.delete-dialog .confirm-delete { background: #aa392f; border-color: transparent; color: white; }
+.delete-dialog .confirm-delete:hover:not(:disabled) { background: #872920; }
 .paper-status { padding: 3px 10px; border-radius: 7px; background: #edf2f4; white-space: nowrap; }
 .paper-status.read { color: #136752; background: #e4f4ed; }
 .paper-status.reading { color: #855410; background: #fff2db; }
@@ -136,7 +149,7 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0 7px 0 0; vertical-
 .empty-library svg { width: 60px; height: 52px; color: #528778; }
 .empty-library h3 { margin: 8px 0 5px; }
 .paper-detail { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 24px; }
-.paper-detail form { display: grid; gap: 16px; margin: 16px 0; }
+.reading-metadata form { display: grid; gap: 16px; margin: 16px 0; }
 .idea-library h3, .study-comparison h3 { margin: 20px 0 10px; }
 .idea-library textarea { min-height: 70px; margin: 4px 0 12px; }
 .idea-source, .study-comparison > label { padding: 10px; margin: 6px 0; background: var(--soft); border-radius: 8px; }
@@ -170,6 +183,9 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0 7px 0 0; vertical-
   .filter-bar .search-field { flex: 0 0 100%; }
   .filter-bar select { flex: 1; min-width: 96px; }
   .library-paper-list li { gap: 6px; }
+  .library-paper-list li:has(.delete-paper) { flex-wrap: wrap; }
+  .library-paper-list li:has(.delete-paper) > div { flex-basis: 100%; }
+  .library-paper-list li:has(.delete-paper) .paper-status { margin-right: auto; }
   .library-paper-list .file-icon { display: none; }
   .paper-status { padding: 3px 6px; }
 }

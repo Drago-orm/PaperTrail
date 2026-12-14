@@ -16,6 +16,7 @@ from app.api.comparisons import comparison_router
 from app.api.translation import translation_router
 from app.api.bibliography import bibliography_router
 from app.services.reading_runs import ReadingWorker
+from app.services.paper_deletion import recover_deletions
 from app.db import initialize
 from app.services.pdf_import import ImportRejected, ImportResult, get_result, import_pdf, preview_metadata, reextract_pdf
 from app.services.pdf_metadata import InvalidMetadataOutput, MetadataPreview, MetadataRequest
@@ -38,6 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         initialize(settings.db_path)
+        recover_deletions(settings)
         application.state.reading_worker = ReadingWorker(settings)
         try:
             yield

@@ -135,6 +135,8 @@ try {
   await wait("document.querySelectorAll('.daily-bars button').length===30", 'monthly chart not displayed')
   await click('missing.pdf', '.paper-list')
   await wait("document.querySelector('.pdf-reader [role=alert]')", 'missing PDF did not fail')
+  await wait("document.querySelector('.reading-assistant [role=alert]')", 'missing attachment marked as read')
+  assert.equal(await evaluate("document.querySelector('.reading-assistant').textContent.includes('已读取文献')"), false)
   assert.equal(await evaluate(todayCount), '0', 'failed PDF counted')
   await choose('Smoke Replay', fixtures.replay.id)
   const status = "document.querySelector('[aria-label=阅读状态]').value"
@@ -286,6 +288,69 @@ try {
   await call('Page.navigate', { url: frontend + '/?workbench-smoke=1#workbench/' + fixtures.old.paper_id })
   await wait("document.querySelector('.reading-header h2')?.textContent==='Smoke Old Paper'", 'direct link failed')
   assert.ok(await evaluate("document.querySelector('section[aria-label=文献库]').hidden"))
+
+  operation = 'A01 automatic PDF attachment, questions, follow-up and citations'
+  await wait("document.querySelector('.assistant-file')?.textContent.includes('已读取文献：Smoke Old Paper')", 'missing automatic attachment')
+  const questions = () => requests.filter(r => r.url.endsWith('/assistant/questions'))
+  assert.equal(questions().length, 0, 'opening the PDF issued a question')
+  async function ask() {
+    await wait("document.querySelector('.reading-assistant textarea')", 'question input missing')
+    await evaluate("document.querySelector('.assistant-examples button')?.click()")
+    await click('发送', '.reading-assistant')
+  }
+  await ask()
+  await wait("document.querySelector('.assistant-answer')?.textContent==='第二页给出了证据。'", 'answer missing')
+  await evaluate("document.querySelector('.assistant-source').click()")
+  await wait(`document.querySelector('.reading-source .evidence-highlight')?.dataset.evidenceId===${JSON.stringify(second.id)}`, 'answer cited wrong evidence')
+  await evaluate(`(()=>{const e=document.querySelector('.reading-assistant textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'在哪一页？');
+    e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+  await click('发送', '.reading-assistant')
+  await wait("document.querySelector('.assistant-log').textContent.includes('追问仍指向第二页。')", 'follow-up lost its history')
+  assert.equal(JSON.parse(questions()[1].postData).history.length, 1)
+  await click('清空对话', '.reading-assistant')
+  await wait("!document.querySelector('.assistant-answer')", 'clear chat failed')
+  assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))
+  await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false })
+  await choose('Smoke AI Paper', fixtures.ai.id)
+  await ask()
+  await wait("document.querySelector('.assistant-log').textContent.includes('正在查阅原文')", 'missing in-flight state')
+  await selectDocument(fixtures.alternate.id)
+  await wait("document.querySelector('.assistant-file')?.textContent.includes('已读取文献：Smoke AI Paper')", 'alternate file not attached')
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.ok(await evaluate("!document.querySelector('.assistant-question, .assistant-answer')"), 'old conversation leaked into alternate attachment')
+  assert.ok(await evaluate("document.querySelector('.reading-assistant').getBoundingClientRect().left > document.querySelector('.reading-source').getBoundingClientRect().left"))
+  console.log('A01 automatic attachment, multi-turn answers, PDF citation jump and switch isolation passed')
+
+  operation = 'D01 delete from removed entries only, cancellation and confirmation'
+  await evaluate("location.hash='compare'")
+  for (const paperId of [fixtures.ai.paper_id, fixtures.replay.paper_id]) {
+    const selector = JSON.stringify('[aria-label="选择比较 ' + paperId + '"]')
+    await wait(`document.querySelector(${selector})`, 'comparison paper missing')
+    await evaluate(`document.querySelector(${selector}).click()`)
+  }
+  await wait("document.querySelectorAll('.study-editor').length===2", 'comparison selection missing')
+  await returnToLibrary()
+  await wait("document.querySelectorAll('.library-paper-list li').length===5", 'library refresh missing')
+  assert.equal(await evaluate("document.querySelectorAll('.delete-paper').length"), 0)
+  await evaluate(`[...document.querySelectorAll('.library-paper-list li')].find(li=>li.textContent.includes('Smoke AI Paper')).querySelector('.paper-action').click()`)
+  await wait("document.querySelectorAll('.library-paper-list li').length===4", 'soft remove failed')
+  await evaluate("document.querySelector('.removed-control input').click()")
+  await wait("document.querySelector('.delete-paper')", 'permanent delete not offered')
+  await click('永久删除', '.library-paper-list')
+  await wait("document.querySelector('.delete-dialog[open]')?.textContent.includes('2 个 PDF')", 'missing scope')
+  await click('取消', '.delete-dialog')
+  assert.equal((await http(backend, '/api/papers?removed=true')).length, 1)
+  await click('永久删除', '.library-paper-list')
+  await wait("document.querySelector('.confirm-delete:not(:disabled)')", 'confirmation disabled')
+  await click('确认永久删除', '.delete-dialog')
+  await wait("document.querySelector('.empty-library')?.textContent.includes('移除区')", 'removed entry still listed')
+  await http(backend, '/api/documents/' + fixtures.ai.id, 404)
+  await http(backend, '/api/documents/' + fixtures.alternate.id, 404)
+  assert.equal((await http(backend, '/api/papers')).length, 4)
+  await wait("document.querySelectorAll('.study-editor').length===1 && document.querySelector('.study-editor h3').textContent==='Smoke Replay'", 'stale or unrelated comparison selection')
+  assert.ok(await evaluate("!document.querySelector('.reading-assistant')"), 'deleted attachment is still in the assistant')
+  console.log('D01 scoped deletion and cancellation, both attachment versions gone, other papers retained')
 } catch (error) {
   console.error(operation + ': ' + error.message)
   process.exitCode = 1

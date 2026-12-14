@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Reader from './Reader'
 import ExportActions from './ExportActions'
 import PaperIdeaGenerator from './PaperIdeaGenerator'
-import { errorMessage, lines, post, request, result, type Evidence } from './libraryApi'
+import { errorMessage, lines, onPaperDeleted, post, request, result, type Evidence } from './libraryApi'
 import { useRun } from './useRun'
 import { ResearchInputs, RunStatus } from './ResearchControls'
 import { kinds, origins } from './researchApi'
@@ -36,6 +36,12 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
   const root = versions.find(value=>value.version===1)
   const pool = [...options,...(selected?.sources??[]),...pinned].filter((s,i,a)=>s.note_id && s.item_id && a.findIndex(v=>sourceKey(v)===sourceKey(s))===i)
   useEffect(()=>{dirtyRef.current=dirty},[dirty])
+  useEffect(() => onPaperDeleted((_, documents) => {
+    const removed = new Set(pinned.filter(s => documents.has(s.document_id)).map(sourceKey))
+    setChecked(current => current.filter(key => !removed.has(key)))
+    setPinned(current => current.filter(s => !documents.has(s.document_id)))
+    setReader(current => current && documents.has(current.source.document_id) ? null : current)
+  }), [pinned])
   useEffect(()=>{
     if(!active)return
     let alive=true;setLoading(true);setError('')
@@ -66,7 +72,12 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
   useEffect(()=>{
     if(!active || !selected)return
     let alive=true
-    void request('/api/ideas/'+selected.id).then(raw=>{const fresh=idea(raw);if(alive)setSelected(current=>current?.id===fresh.id?{...current,sources:fresh.sources}:current)})
+    void request('/api/ideas/'+selected.id+'/versions').then(raw=>{
+      if (!alive) return
+      const history = ideas(raw)
+      setVersions(history)
+      setSelected(current => history.find(value => value.id === current?.id) ?? current)
+    })
       .catch(e=>{if(alive)setError(errorMessage(e))})
     return()=>{alive=false}
   },[active,refresh,selected?.id])

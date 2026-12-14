@@ -9,7 +9,7 @@ from app import db
 from app.schemas import Document
 
 
-def _document_location(data_dir: Path, document_id: UUID, storage_path: str) -> Path:
+def document_location(data_dir: Path, document_id: UUID, storage_path: str) -> Path:
     expected = f"documents/{document_id}.pdf"
     if storage_path != expected:
         raise ValueError("Document storage path does not match its ID")
@@ -35,9 +35,9 @@ def store_document(
     paper_id = UUID(str(paper_id))
     document_id = uuid4()
     storage_path = f"documents/{document_id}.pdf"
-    target = _document_location(data_dir, document_id, storage_path)
+    target = document_location(data_dir, document_id, storage_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target = _document_location(data_dir, document_id, storage_path)
+    target = document_location(data_dir, document_id, storage_path)
     created_file = False
     try:
         with db.transaction(db_path) as connection:
@@ -96,7 +96,7 @@ def document_path(db_path: Path, data_dir: Path, document_id: UUID | str) -> Pat
         connection.close()
     if row is None:
         raise LookupError(f"Document {document_id} was not found")
-    target = _document_location(data_dir, document_id, row["storage_path"])
+    target = document_location(data_dir, document_id, row["storage_path"])
     if not target.is_file():
         raise FileNotFoundError(f"Stored file for document {document_id} was not found")
     return target

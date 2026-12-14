@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from app import db
+from app.agents import assistant
 from app.api.tasks import ResearchConditions, task_errors
 from app.config import Settings
 from app.schemas import Note, Run, Schema
@@ -36,6 +37,22 @@ class WorkflowRequest(ReadingRequest, ResearchConditions):
 
 def reading_router(settings: Settings) -> APIRouter:
     router = APIRouter()
+
+    @router.post('/api/documents/{document_id}/assistant')
+    def attach_document(document_id: UUID):
+        with task_errors():
+            attachment = assistant.attach(settings, document_id)
+            missing, errors = settings.model_status()
+            return {
+                'attachment_id': attachment.id, 'title': attachment.title,
+                'pages': len({row['physical_page'] for row in attachment.lines}),
+                'page_count': attachment.page_count, 'configured': not missing and not errors,
+            }
+
+    @router.post('/api/documents/{document_id}/assistant/questions')
+    def ask_document(document_id: UUID, question: assistant.Question):
+        with task_errors():
+            return assistant.answer(settings, document_id, question)
 
     @router.post('/api/documents/{document_id}/workflow-runs', response_model=Run, status_code=202)
     def workflow(document_id: UUID, request: WorkflowRequest, http_request: Request):

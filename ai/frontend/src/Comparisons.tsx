@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Reader from './Reader'
 import { item, parseNotes, kinds, statuses, origins, type Item, type Note } from './researchApi'
-import { strings, errorMessage, papers, record, request, result, type Evidence, type Paper } from './libraryApi'
+import { strings, errorMessage, onPaperDeleted, papers, record, request, result, type Evidence, type Paper } from './libraryApi'
 
 const excerptFields:Record<string,string>={task:'任务',dataset:'数据集',split:'数据划分',metric:'指标定义与单位',protocol:'评估协议',
   code:'代码',data:'数据获取',dependencies:'依赖与环境',parameters:'参数',training:'训练配置',inference:'推理配置',hardware:'硬件'}
@@ -97,6 +97,15 @@ export default function Comparisons({active,targetId}:{active:boolean;targetId:s
   const [saved,setSaved]=useState<Report|null>(null),[reader,setReader]=useState<{study:Study;block:Evidence}|null>(null)
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0)
   const changed=useCallback((id:string,value:Selection|null)=>setSelections(current=>({...current,[id]:value})),[])
+  useEffect(() => onPaperDeleted((paperId, documents) => {
+    setSelected(current => current.filter(paper => paper.id !== paperId))
+    setSelections(current => {
+      const next = { ...current }
+      delete next[paperId]
+      return next
+    })
+    setReader(current => current && documents.has(current.study.document_id) ? null : current)
+  }), [])
   useEffect(()=>{
     if(!active)return
     let alive=true;setLoading(true);setError('')

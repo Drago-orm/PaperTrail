@@ -4,6 +4,16 @@ export type Paper = {
   reading_status: string; removed: boolean; documents: Document[]
   doi: string; year: number | null; identifiers: Record<string,string[]>
 }
+// The Idea and comparison editors stay mounted while the library is open.
+export const paperDeleted = 'papertrail:paper-deleted'
+export function onPaperDeleted(update: (paperId: string, documents: Set<string>) => void) {
+  const deleted = (event: Event) => {
+    const paper = (event as CustomEvent<Paper>).detail
+    update(paper.id, new Set(paper.documents.map(doc => doc.id)))
+  }
+  window.addEventListener(paperDeleted, deleted)
+  return () => window.removeEventListener(paperDeleted, deleted)
+}
 export type Evidence = {
   id: string; physical_page: number; text: string; bbox: number[]; page_width: number; page_height: number
 }
@@ -84,8 +94,8 @@ export async function requestMetadata(path: string, options?: RequestInit): Prom
 }
 export const lines = (value: string) => value.split('\n').map(v => v.trim()).filter(Boolean)
 
-export function post(url: string, body?: unknown) {
-  return request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+export function post(url: string, body?: unknown, signal?: AbortSignal) {
+  return request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
 }
 
 export async function getPaper(id: string, signal?: AbortSignal): Promise<Paper> {

@@ -11,6 +11,7 @@ from pydantic import JsonValue, ValidationError
 from app import db
 from app.config import Settings
 from app.schemas import Document, Paper, Schema
+from app.services.paper_deletion import delete_paper, deletion_plan
 from app.services.storage import document_path
 
 EDITABLE = db.PAPER_EDITABLE
@@ -142,6 +143,27 @@ def library_router(settings: Settings) -> APIRouter:
             if conn.execute('UPDATE papers SET removed=? WHERE id=?', (int(removed), str(paper_id))).rowcount != 1:
                 raise HTTPException(404, '文献不存在')
         return {'removed': removed}
+
+    @router.get('/api/papers/{paper_id}/deletion')
+    def preview_deletion(paper_id: UUID):
+        try:
+            with db.transaction(settings.db_path, write=False) as conn:
+                return deletion_plan(conn, paper_id)[0]
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.delete('/api/papers/{paper_id}')
+    def permanently_delete(paper_id: UUID, confirmation_token: str):
+        try:
+            return delete_paper(settings, paper_id, confirmation_token)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, '文件清理未完成，请检查文件占用和数据目录权限，再刷新移除区') from exc
 
     @router.get('/api/documents/{document_id}/file')
     def file(document_id: UUID):

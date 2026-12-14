@@ -86,7 +86,28 @@ python -m pip install --target .tools uv==0.13.8
 
 单条移除将该文献放入移除区，可选择恢复；原文件、证据和来源仍保留。文件版本可切换，点击原文证据会跳转物理页并高亮。阅读器支持缩放、旋转、手动页码和原文件链接；坐标先按原页面 viewport 转为 PDF 坐标，再投影至当前 viewport，不把设备像素倍率重复乘进 CSS。
 
-接口：GET /api/papers（q/title/author/abstract/keyword/tag/reading_status/removed）；PATCH /api/papers/{UUID} 编辑元数据；PUT /api/papers/{UUID}/visibility?removed=true 或 false；GET /api/documents/{UUID}/file 按文档 ID 读取 PDF。数据库顺序迁移至 v3，新增 removed 标记。解析限制仍以步骤03报告为准。
+**永久删除**仅在“显示移除区”后可用。先核对标题、合并条目数、文件版本、笔记及受影响的 Idea，再确认删除。删除会清理条目及其全部附件、解析证据、笔记、阅读记录、关联任务、文献关系和可识别的翻译缓存。合并组按整组删除，要保留部分条目请先撤销合并。已保存的 Idea 正文和其他文献来源保留，指向被删文献的出处和关联生成记录会解除。已有导出文件与比较快照独立保留。删除无法撤销。
+
+若文献有运行中的任务或确认范围变化，系统会中止删除。文件占用导致清理未完成时，按提示释放占用并重启后端，系统会根据数据库提交结果恢复附件或重试清理。
+
+### 阅读助手
+
+进入研读工作台或切换文件版本时，右侧的阅读助手会按附件 ID 从本机文献库加载 PDF，校验文件哈希并读取对应的文字证据。加载成功后显示“已读取文献：标题”和可定位文字的页数。没有题名时显示文件名。扫描件需要先做 OCR，跳过的图表和不可提取的内容无法用来回答。
+
+按上面的模型配置说明启用问答。点击示例问题可填入输入框，按 Enter 发送，Shift + Enter 换行。打开文献时只在本机读取。提问时，后端将问题、当前文件中检索出的原文（最多 200 行、16000 字符）和最近 3 轮对话发送到配置的模型服务，每轮历史回答最多保留 1200 字符。不会向模型服务上传 PDF 二进制文件。点击回答下方的原文片段可跳到对应物理页并高亮。系统会核对引文编号，回答的含义仍需结合原文判断。对话保存在当前页面内存中，支持手动清空，切换文献、切换附件或刷新会清除对话。
+
+### 文献库与阅读器接口
+
+| 请求 | 用途 |
+| --- | --- |
+| `GET /api/papers` | 按 q、title、author、abstract、keyword、tag、reading_status、read_on 和 removed 筛选文献 |
+| `PATCH /api/papers/{UUID}` | 编辑元数据 |
+| `PUT /api/papers/{UUID}/visibility?removed=true` | 移至移除区，传 false 可恢复 |
+| `GET /api/papers/{UUID}/deletion` | 预览永久删除范围并取得确认令牌 |
+| `DELETE /api/papers/{UUID}?confirmation_token=…` | 重新核对删除范围后永久删除 |
+| `GET /api/documents/{UUID}/file` | 按文档 ID 读取 PDF |
+| `POST /api/documents/{UUID}/assistant` | 读取当前附件并返回 attachment_id、题名、页数与模型配置状态 |
+| `POST /api/documents/{UUID}/assistant/questions` | 传入 attachment_id、question 和可选的 history，返回回答与证据 ID |
 
 运行 frontend/ 中的 npm run test:reader，使用 fixtures/reader.pdf 的 CC0 双尺寸样例，验证真实 PDF.js 的缩放与旋转坐标。阅读器按需加载 PDF.js 6.5.438，使用本地 worker。
 
