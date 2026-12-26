@@ -35,10 +35,8 @@ def proposal(user):
         'hypothesis':'Pending validation: masking may change error; improvement is not guaranteed.',
         'derivation':'Controlled example: derive a testable question from the supplied supported source.',
         'difference':'Propose a new masking setting; do not claim this is an original contribution.',
-        'resources':'A local CPU and self-authored synthetic data, availability to confirm.',
-        'failure_conditions':'No consistent held-out difference across seeds refutes the improvement hypothesis.',
-        'novelty_checks':['Which published studies already test this masking setting?'],
-        'experiment':plan(),'sources':[{'note_id':value['note_id'],'item_id':value['item_id']} for value in data['verified_sources']]}
+        'innovation':'Use selective masking to isolate the contribution of a single input.',
+        'sources':[{'note_id':value['note_id'],'item_id':value['item_id']} for value in data['verified_sources']]}
 
 
 def setup(settings, monkeypatch):
@@ -67,7 +65,7 @@ def generate(client,choices,**conditions):
 
 
 def draft_of(view):
-    fields=('question','hypothesis','derivation','difference','resources','failure_conditions','novelty_checks','experiment')
+    fields=('question','hypothesis','derivation','difference','innovation')
     draft={key:view[key] for key in fields}
     draft['sources']=[{'note_id':value['note_id'],'item_id':value['item_id']} for value in view['sources']]
     draft['sources']=list({(value['note_id'],value['item_id']):value for value in draft['sources']}.values())
@@ -105,6 +103,9 @@ def test_multisource_versions_removed_paper_and_manual_cache_invalidation(tmp_pa
         assert saved.status_code==201,saved.text
         manual=saved.json()
         assert manual['version']==2 and manual['is_user_edited']
+        summary = client.get('/api/research/summary').json()
+        assert sum(summary['ideas'].values()) == 1 and summary['checks']['supported'] >= 2
+        assert len(summary['origins']) == 2 and all(o['id'] == manual['id'] for o in summary['origins'])
         assert client.post('/api/ideas',json={'base_idea_id':view['id'],'draft':draft,'status':'testing'}).status_code==409
         regenerated=generate(client,[one,two],interest='masking',resources='CPU')
         assert regenerated['status']=='succeeded' and not regenerated['output']['cached']
@@ -128,14 +129,15 @@ def test_multisource_versions_removed_paper_and_manual_cache_invalidation(tmp_pa
         assert client.get('/api/ideas/'+manual['id']).json()['question']=='Human edited research question'
 
 
-@pytest.mark.parametrize('defect',['source','two_changes','claim_confidence'])
+@pytest.mark.parametrize('defect',['source','missing_sources','blank_innovation','claim_confidence'])
 def test_bad_model_idea_is_not_saved(tmp_path,monkeypatch,defect):
     settings=Settings('https://controlled.invalid/v1','controlled','key',data_dir=tmp_path)
     setup(settings,monkeypatch)
     def bad(settings,facts,evidence,conditions):
         value=proposal(json.dumps({'verified_sources':facts}))
         if defect=='source':value['sources'][0]['item_id']=str(uuid4())
-        elif defect=='two_changes':value['experiment']['treatment']['settings']['seed']='99'
+        elif defect=='missing_sources':value['sources']=[]
+        elif defect=='blank_innovation':value['innovation']='  '
         else:value['confidence']=.99
         return Completion(json.dumps(value),None,1)
     monkeypatch.setattr(agent,'generate',bad)
@@ -194,6 +196,24 @@ def test_manual_create_and_migration_preserve_legacy_source_limitations(tmp_path
         row=conn.execute('SELECT * FROM ideas WHERE id=?',(uid,)).fetchone()
         assert row['root_id']==uid and row['version']==1 and row['experiment_json'] is None
         assert row['minimum_experiment']=='free text plan'
+        assert row['innovation']==''
+
+
+def test_five_fields_only_without_sources_and_revisions(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    draft = dict(question='问题', hypothesis='假设', derivation='推导', difference='差异', innovation='新机制')
+    with TestClient(create_app(settings)) as client:
+        saved = client.post('/api/ideas', json={'draft': draft})
+        assert saved.status_code == 201, saved.text
+        first = saved.json()
+        assert first['sources'] == [] and first['is_user_edited']
+        for field in draft:
+            assert client.post('/api/ideas', json={'draft': {**draft, field:' '}}).status_code == 409
+        edited = client.post('/api/ideas', json={'base_idea_id': first['id'], 'draft': {**draft, 'innovation':'新视角'}})
+        assert edited.status_code == 201
+    with TestClient(create_app(settings)) as client:
+        history = client.get('/api/ideas/'+first['id']+'/versions').json()
+        assert [v['innovation'] for v in history] == ['新视角','新机制']
 
 
 def test_idea_failure_retries_only_idea_and_child_commit_is_reused(tmp_path,monkeypatch):

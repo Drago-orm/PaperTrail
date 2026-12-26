@@ -185,6 +185,7 @@ class Idea(Schema):
     hypothesis: str = Field(min_length=1)
     derivation: str = ""
     difference: str = ""
+    innovation: str = ""
     minimum_experiment: str = ""
     resources: str = ""
     failure_conditions: str = ""

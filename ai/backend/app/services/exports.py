@@ -73,7 +73,7 @@ class Snapshot:
 def capture(settings: Settings, note_id: UUID | None, idea_ids: list[UUID]) -> Snapshot:
     report = Snapshot(str(uuid4()), utc_now().isoformat(), str(note_id) if note_id else None,
                       [str(key) for key in idea_ids])
-    report.heading('论文研读笔记' if note_id else '研究设想与验证计划', 0)
+    report.heading('论文研读笔记' if note_id else '研究设想', 0)
     report.paragraph('本文件为已保存版本的导出快照，未调用模型。自动核查不保证准确；未报告仅指当次输入范围。'
                      '研究设想及实验尚未验证，未执行外部查新，不承诺新颖性、效果或发表价值。')
     documents: dict[str, str] = {}
@@ -153,12 +153,15 @@ def capture(settings: Settings, note_id: UUID | None, idea_ids: list[UUID]) -> S
                 report.value(label, value)
             run_info(idea.generation_run_id, '生成任务')
             for label, name in [('研究问题', 'question'), ('待验证假设', 'hypothesis'), ('来源推导', 'derivation'),
-                                ('与原作的拟议差异', 'difference'), ('原文字实验计划', 'minimum_experiment'),
-                                ('所需资源与条件', 'resources'), ('失败条件', 'failure_conditions'), ('待核实的新颖性问题', 'novelty_checks')]:
+                                ('与原作的拟议差异', 'difference'), ('创新点', 'innovation')]:
                 report.value(label, getattr(idea, name))
-            report.heading('最小对照实验', 2)
+            if not idea.innovation:
+                for label, name in [('原文字实验计划', 'minimum_experiment'), ('所需资源与条件', 'resources'),
+                                    ('失败条件', 'failure_conditions'), ('待核实的新颖性问题', 'novelty_checks')]:
+                    report.value(label, getattr(idea, name))
             experiment = idea.experiment
             if experiment:
+                report.heading('最小对照实验', 2)
                 rows = [['项目', '对照组', '干预组']]
                 rows += [[label, getattr(experiment.control, name), getattr(experiment.treatment, name)]
                          for label, name in [('模型', 'model'), ('数据集', 'dataset'), ('划分', 'split')]]
@@ -168,7 +171,7 @@ def capture(settings: Settings, note_id: UUID | None, idea_ids: list[UUID]) -> S
                 report.value('评估指标', experiment.metric)
                 report.value('统一评估协议', experiment.evaluation)
                 report.value('待确认条件', experiment.pending_confirmations)
-            else:
+            elif not idea.innovation:
                 report.paragraph('旧记录没有结构化实验；仅保留原文字计划，不能声称满足单因素约束。')
             report.heading('本版本来源', 2)
             sources = conn.execute('SELECT * FROM idea_sources WHERE idea_id=? ORDER BY rowid', (str(key),)).fetchall()

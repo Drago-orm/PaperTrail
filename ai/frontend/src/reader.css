@@ -65,7 +65,7 @@
 }
 .reading-assistant header { color: var(--accent); }
 .reading-assistant header button { margin: 0 0 0 auto; padding: 2px; border: 0; background: transparent; font-size: 12px; }
-.reading-assistant small, .reading-assistant #assistant-disclosure { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.reading-assistant small, .reading-assistant .assistant-disclosure { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .assistant-file p { font-weight: 600; }
 .assistant-examples { display: flex; flex-wrap: wrap; gap: 6px; }
 .assistant-examples button { padding: 5px 9px; background: white; margin: 0; font-size: 12px; border-radius: 16px; }

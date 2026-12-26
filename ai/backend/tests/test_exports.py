@@ -113,13 +113,15 @@ def test_selected_ideas_keep_exact_versions_experiments_and_legacy_limitations(t
         facts = [{'note_id': str(note.id), 'item_id': str(note.items[0].id), 'document_id': str(note.document_id),
                   'paper_id': str(note.paper_id), 'evidence_ids': [str(key) for key in note.items[0].evidence_ids]}]
         draft = IdeaDraft(question='中文设想与未验证实验', hypothesis='假设尚待验证', derivation='从来源条目推导', difference='拟议差异',
-                          experiment=plan(), resources='资源待确认', failure_conditions='失败条件', novelty_checks=['尚需外部查新'],
+                          innovation='提出新的对照方法',
                           sources=[{'note_id': str(note.id), 'item_id': str(note.items[0].id)}])
         with db.transaction(settings.db_path) as conn:
             first = ideas.insert(conn, draft, facts)
             second = ideas.insert(conn, draft.model_copy(update={'question': '人工新版本研究问题'}), facts, base=first, status='confirmed')
             conn.execute('UPDATE papers SET removed=1 WHERE id=?', (str(note.paper_id),))
-            conn.execute('UPDATE ideas SET experiment_json=NULL WHERE id=?', (str(second.id),))
+            conn.execute("UPDATE ideas SET innovation='', experiment_json=?, novelty_checks=? WHERE id=?",
+                         (json.dumps(plan()), json.dumps(['尚需外部查新']), str(first.id)))
+            conn.execute("UPDATE ideas SET innovation='', minimum_experiment='旧实验' WHERE id=?", (str(second.id),))
             conn.execute('UPDATE idea_sources SET item_id=NULL WHERE idea_id=?', (str(second.id),))
             raw = conn.execute('SELECT report_json FROM parse_reports WHERE document_id=?', (str(note.document_id),)).fetchone()[0]
             coverage = json.loads(raw)
@@ -135,6 +137,18 @@ def test_selected_ideas_keep_exact_versions_experiments_and_legacy_limitations(t
         tables = Document(BytesIO(word)).tables
         assert len(tables) == 1
         assert ['mask_ratio', '0', '0.15'] in [[cell.text for cell in row.cells] for row in tables[0].rows]
+
+
+def test_five_field_idea_export(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        draft = dict(question='问题', hypothesis='假设', derivation='推导', difference='差异', innovation='引入新机制')
+        key = client.post('/api/ideas', json={'draft': draft}).json()['id']
+        info, md, word = prepared(client, {'idea_ids': [key]})
+        text = assert_same_snapshot(settings, info, md, word)
+        assert '创新点：引入新机制' in text
+        for name in ['失败条件', '所需资源', '最小对照实验', '原文字实验计划', '待核实的新颖性问题']:
+            assert name not in text
 
 
 def test_export_rejects_invalid_selection_missing_versions_control_characters_and_corrupt_files(tmp_path):

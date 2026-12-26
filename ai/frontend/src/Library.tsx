@@ -8,7 +8,7 @@ import Bibliography from './Bibliography'
 import ReadingOverview from './ReadingOverview'
 import LibraryFilters, { emptyFilters } from './LibraryFilters'
 import { activityChanged, statusLabels } from './readingActivity'
-import { errorMessage, getPaper, lines, metadataFields, paperDeleted, papers, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
+import { errorMessage, getPaper, lines, metadataFields, paperDeleted, papers, readable, request, requestMetadata, result, type Evidence, type MetadataField, type MetadataPreview, type Paper, type Result } from './libraryApi'
 
 const statuses: Record<string, string> = statusLabels
 type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; doi: string; year: string }
@@ -16,7 +16,7 @@ const toDraft = (paper:Paper):Draft=>({title:paper.title,authors:paper.authors.j
   keywords:paper.keywords.join('\n'),tags:paper.tags.join('\n'),doi:paper.doi,year:paper.year===null?'':String(paper.year)})
 const metadataLabels = { title: '题目', authors: '作者', keywords: '关键词' }
 
-export default function Library({ active, workbench, targetId }: { active: boolean; workbench: boolean; targetId: string }) {
+export default function Library({ active, workbench, targetId, query }: { active: boolean; workbench: boolean; targetId: string; query: string }) {
   const [filters, setFilters] = useState(emptyFilters)
   const [removed, setRemoved] = useState(false)
   const [deleting, setDeleting] = useState<Paper | null>(null)
@@ -71,17 +71,40 @@ export default function Library({ active, workbench, targetId }: { active: boole
     return () => window.removeEventListener(activityChanged, updated)
   }, [])
 
+  const params = new URLSearchParams(query)
+  const attachment = params.get('doc')
+  const citation = params.get('evidence')
   useEffect(() => {
-    if (!workbench || !targetId || targetId === selected?.id) return
-    const controller = new AbortController()
+    if (!active || !query) return
+    const values = new URLSearchParams(query)
+    const next = { ...emptyFilters }
+    for (const key of Object.keys(next) as (keyof typeof next)[]) next[key] = values.get(key) ?? ''
+    setFilters(next); setRemoved(false)
+  }, [active, query])
+
+  useEffect(() => {
     setSelectionError('')
+    if (!workbench || !targetId) return
+    if (targetId === selected?.id) {
+      if (attachment && selected.documents.some(doc => doc.id === attachment)) setDocumentId(attachment)
+      else if (attachment) setSelectionError('引用的文件已不在当前文献中')
+      return
+    }
+    const controller = new AbortController()
     void getPaper(targetId, controller.signal).then(paper => {
-      if (!controller.signal.aborted) applySelection(paper)
+      if (!controller.signal.aborted) applySelection(paper, paper.documents.find(doc => doc.id === attachment)?.id)
     }).catch(error => {
       if (!controller.signal.aborted) setSelectionError(errorMessage(error))
     })
     return () => controller.abort()
-  }, [workbench, targetId, selected?.id])
+  }, [workbench, targetId, selected?.id, attachment])
+
+  useEffect(() => {
+    if (!workbench || !citation || report?.document.id !== attachment || selected?.id !== targetId) return
+    const block = report.evidence.find(value => value.id === citation)
+    if (block) jumpToEvidence(block)
+    else setSelectionError('该引用已失效，请重新检索')
+  }, [workbench, citation, report, attachment, targetId, selected?.id])
 
   useEffect(() => {
     if (!active) return
@@ -334,7 +357,10 @@ export default function Library({ active, workbench, targetId }: { active: boole
     </div>
     </section>
     <section aria-label="研读工作台" hidden={!workbench} className="library-panel library-body">
-      <a href="#library">← 返回文献库</a>
+      <div className="workbench-links"><a href="#library">← 返回文献库</a>
+        {selected && !selected.removed && <><a href={'#graph/'+selected.id}>查看图谱</a>
+          {readable(selected) && <a href={'#assistant/'+selected.id}>跨文献提问</a>}</>}
+      </div>
       {workbench && selectionError && <p className="error-message" role="alert">{selectionError}</p>}
       {workbench && (!selected || (targetId && targetId !== selected.id)) && !selectionError &&
         <p>{targetId ? '正在加载文献…' : '从文献库选择一篇文献，开始研读。'}</p>}

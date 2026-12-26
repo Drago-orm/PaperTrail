@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app import db
 from app.config import Settings
@@ -73,13 +74,16 @@ def test_delete_merged_entry_preserves_other_papers_and_allows_reimport(tmp_path
         assert not client.post('/api/documents', files={'file': ('new.pdf', content)}).json()['reused']
 
 
-def test_delete_detaches_only_affected_idea_sources_and_clears_runs(tmp_path, monkeypatch):
+@pytest.mark.parametrize('remove_primary', [True, False])
+def test_delete_detaches_only_affected_idea_sources_and_clears_runs(tmp_path, monkeypatch, remove_primary):
     settings = Settings('https://stub.invalid/v1', 'controlled', 'fixture-key', data_dir=tmp_path)
     setup(settings, monkeypatch)
     with TestClient(create_app(settings)) as client:
         first, one = supported(client, settings)
         second, two = supported(client, settings, make_pdf([[(40,750,'Different text'), (40,710,'Extra proof.')]]))
         run = generate(client, [one, two])
+        if (run['document_id'] == first) != remove_primary:
+            first, second = second, first
         idea = '/api/ideas/' + run['output']['idea_id']
         saved = client.get(idea).json()
         doc = client.get('/api/documents/' + first).json()['document']

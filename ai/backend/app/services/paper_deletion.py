@@ -28,12 +28,15 @@ def deletion_plan(conn, paper_id: UUID):
     notes = [row[0] for row in conn.execute(
         'SELECT id FROM notes WHERE paper_id IN (SELECT value FROM json_each(:owners)) ORDER BY id', params)]
     # A multi-paper Idea task may use this paper as a secondary source.
-    if conn.execute('''SELECT 1 FROM runs r WHERE status IN ('pending','running') AND (
+    runs = conn.execute('''SELECT r.id,r.status FROM runs r WHERE
         document_id IN (SELECT id FROM documents WHERE paper_id IN (SELECT value FROM json_each(:owners)))
         OR EXISTS (SELECT 1 FROM json_each(r.input_scope,'$.sources') s
             JOIN notes n ON n.id=json_extract(s.value,'$.note_id')
-            WHERE n.paper_id IN (SELECT value FROM json_each(:owners))))''', params).fetchone():
+            WHERE n.paper_id IN (SELECT value FROM json_each(:owners)))''', params).fetchall()
+    if any(run['status'] in ('pending', 'running') for run in runs):
         raise ValueError('文献仍有任务排队或运行中，请完成后再删除')
+    # Resolve secondary sources before their note rows disappear.
+    params['runs'] = json.dumps([run['id'] for run in runs])
     sources = conn.execute('''SELECT id, idea_id FROM idea_sources
         WHERE paper_id IN (SELECT value FROM json_each(:owners)) ORDER BY id''', params).fetchall()
     title = paper['title'].strip() or (documents[0]['original_name'] if documents else '题目未提供')
@@ -109,13 +112,14 @@ def recover_deletions(settings: Settings):
 def delete_rows(conn, params):
     owners = '(SELECT value FROM json_each(:owners))'
     documents = f'(SELECT id FROM documents WHERE paper_id IN {owners})'
-    runs = f'(SELECT id FROM runs WHERE document_id IN {documents})'
+    runs = '(SELECT value FROM json_each(:runs))'
     # Idea text and other papers' citations belong to the user independently.
     conn.execute(f'DELETE FROM idea_sources WHERE paper_id IN {owners}', params)
     conn.execute(f'UPDATE ideas SET generation_run_id=NULL WHERE generation_run_id IN {runs}', params)
     conn.execute(f'DELETE FROM notes WHERE paper_id IN {owners}', params)
     conn.execute(f'DELETE FROM run_steps WHERE run_id IN {runs}', params)
-    for table in ('runs', 'parse_reports', 'evidence_blocks'):
+    conn.execute(f'DELETE FROM runs WHERE id IN {runs}', params)
+    for table in ('parse_reports', 'evidence_blocks'):
         conn.execute(f'DELETE FROM {table} WHERE document_id IN {documents}', params)
     for table in ('documents', 'reading_days'):
         conn.execute(f'DELETE FROM {table} WHERE paper_id IN {owners}', params)

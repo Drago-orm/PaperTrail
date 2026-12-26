@@ -38,6 +38,11 @@ class WorkflowRequest(ReadingRequest, ResearchConditions):
 def reading_router(settings: Settings) -> APIRouter:
     router = APIRouter()
 
+    @router.post('/api/research/questions')
+    def ask_library(question: assistant.LibraryQuestion):
+        with task_errors():
+            return assistant.library_answer(settings, question)
+
     @router.post('/api/documents/{document_id}/assistant')
     def attach_document(document_id: UUID):
         with task_errors():

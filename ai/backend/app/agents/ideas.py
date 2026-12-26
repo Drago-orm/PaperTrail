@@ -6,9 +6,9 @@ from pydantic import Field
 
 from app.agents.client import complete
 from app.config import PROJECT_ROOT, Settings
-from app.schemas import MinimumExperiment, Schema
+from app.schemas import Schema
 
-PROMPT_VERSION = 'ideas-v1'
+PROMPT_VERSION = 'ideas-v2'
 
 
 class SourceChoice(Schema):
@@ -21,10 +21,11 @@ class IdeaDraft(Schema):
     hypothesis: str = Field(min_length=1, max_length=1200)
     derivation: str = Field(min_length=1, max_length=1500)
     difference: str = Field(min_length=1, max_length=1000)
-    resources: str = Field(min_length=1, max_length=1000)
-    failure_conditions: str = Field(min_length=1, max_length=1000)
-    novelty_checks: list[str] = Field(min_length=1, max_length=8)
-    experiment: MinimumExperiment
+    innovation: str = Field(min_length=1, max_length=1500)
+    sources: list[SourceChoice] = Field(default_factory=list, max_length=6)
+
+
+class GeneratedIdea(IdeaDraft):
     sources: list[SourceChoice] = Field(min_length=1, max_length=6)
 
 
@@ -32,6 +33,6 @@ def generate(settings: Settings, facts: list[dict], evidence: list[dict], condit
     system = (PROJECT_ROOT/f'prompts/{PROMPT_VERSION}.md').read_text(encoding='utf-8')
     if conditions.get('idea_focus') == 'future_work_conclusion':
         system += '\n' + (PROJECT_ROOT/'prompts/paper-ideas-v1.md').read_text(encoding='utf-8')
-    system += '\nJSON Schema:\n' + json.dumps(IdeaDraft.model_json_schema(), ensure_ascii=False)
+    system += '\nJSON Schema:\n' + json.dumps(GeneratedIdea.model_json_schema(), ensure_ascii=False)
     return complete(settings, system, json.dumps({'verified_sources': facts, 'paper_content': evidence,
                                                  'conditions': conditions}, ensure_ascii=False))

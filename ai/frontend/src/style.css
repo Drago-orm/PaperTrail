@@ -151,7 +151,37 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0 7px 0 0; vertical-
 .paper-detail { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 24px; }
 .reading-metadata form { display: grid; gap: 16px; margin: 16px 0; }
 .idea-library h3, .study-comparison h3 { margin: 20px 0 10px; }
-.idea-library textarea { min-height: 70px; margin: 4px 0 12px; }
+.idea-layout { display: grid; grid-template-columns: minmax(220px, 28%) minmax(0, 1fr); gap: clamp(20px, 3vw, 40px); }
+.idea-list, .idea-editor { min-width: 0; }
+.idea-list { border-right: 1px solid var(--border); padding-right: 20px; }
+.idea-list .collection-header { margin-bottom: 12px; }
+.idea-list .paper-list { max-height: 58vh; overflow: auto; }
+.idea-list .paper-list li { display: flex; padding: 8px 4px; align-items: center; }
+.idea-list li[aria-current] { background: var(--soft); }
+.idea-list li button { text-align: left; background: none; border: 0; min-width: 0; padding: 5px; margin: 0; }
+.idea-toolbar { display: flex; gap: 10px; align-items: center; margin: 14px 0; flex-wrap: wrap; }
+.idea-toolbar h2, .idea-toolbar p { margin-right: auto; }
+.idea-toolbar select { width: auto; margin: 0; padding: 7px 10px; }
+.idea-list .idea-toolbar select { flex: 1; }
+.idea-library .idea-toolbar button, .idea-list .collection-header button { margin: 0; }
+.idea-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.idea-fields label { color: var(--ink); font-weight: 600; }
+.idea-fields label:last-child { grid-column: 1 / -1; }
+.idea-fields textarea { display: block; min-height: 96px; font-size: 14px; font-weight: 400; }
+.idea-tools { background: var(--soft); border-radius: 9px; padding: 10px 14px; margin-bottom: 16px; }
+.idea-tools summary { color: var(--accent); font-weight: 600; }
+.idea-tools .paper-idea-generator { padding: 0; margin-bottom: 0; }
+.idea-tools .idea-source { background: white; }
+@media (max-width: 1040px) {
+  .idea-layout { grid-template-columns: minmax(0, 1fr); }
+  .idea-list { border: 0; padding: 0; }
+  .idea-list .paper-list { max-height: 200px; }
+}
+@media (max-width: 580px) {
+  .idea-fields { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .idea-fields textarea { min-height: 76px; }
+  .idea-editor .idea-toolbar h2 { width: 100%; }
+}
 .idea-source, .study-comparison > label { padding: 10px; margin: 6px 0; background: var(--soft); border-radius: 8px; }
 .paper-idea-generator, .run-status { padding: 16px; background: var(--soft); border-radius: 10px; margin: 14px 0; }
 .paper-idea-generator h3 { margin-top: 0; }

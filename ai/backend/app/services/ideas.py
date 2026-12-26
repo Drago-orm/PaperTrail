@@ -114,11 +114,9 @@ def validate_sources(draft: IdeaDraft, allowed: list[dict]):
     actual = [(str(value.note_id), str(value.item_id)) for value in draft.sources]
     if len(set(actual)) != len(actual) or not set(actual) <= expected:
         raise ValueError('Idea来源必须来自本次提供的已核查条目，且不能重复')
-    for name in ('question','hypothesis','derivation','difference','resources','failure_conditions'):
+    for name in ('question', 'hypothesis', 'derivation', 'difference', 'innovation'):
         if not getattr(draft, name).strip():
-            raise ValueError('Idea研究问题、推导和验证计划不能留白')
-    if any(not value.strip() or len(value)>600 for value in draft.novelty_checks):
-        raise ValueError('新颖性待核实问题须为1—600字')
+            raise ValueError('请填写完整的五项 Idea 内容')
 
 
 def insert(conn, draft: IdeaDraft, facts: list[dict], *, base: Idea | None = None, status='draft', run_id=None) -> Idea:
@@ -126,12 +124,12 @@ def insert(conn, draft: IdeaDraft, facts: list[dict], *, base: Idea | None = Non
     idea = Idea(**draft.model_dump(exclude={'sources'}), root_id=base.root_id if base else None,
         parent_idea_id=base.id if base else None, version=base.version+1 if base else 1,
         is_user_edited=run_id is None, generation_run_id=base.generation_run_id if base else run_id, status=status)
-    conn.execute('''INSERT INTO ideas(id,question,hypothesis,derivation,difference,minimum_experiment,resources,
-        failure_conditions,novelty_checks,status,created_at,root_id,version,parent_idea_id,is_user_edited,generation_run_id,experiment_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (str(idea.id),idea.question,idea.hypothesis,idea.derivation,idea.difference,
-        idea.minimum_experiment,idea.resources,idea.failure_conditions,json.dumps(idea.novelty_checks),idea.status,
+    conn.execute('''INSERT INTO ideas(id,question,hypothesis,derivation,difference,innovation,minimum_experiment,resources,
+        failure_conditions,novelty_checks,status,created_at,root_id,version,parent_idea_id,is_user_edited,generation_run_id)
+        VALUES (?,?,?,?,?,?,'','','','[]',?,?,?,?,?,?,?)''', (str(idea.id),idea.question,idea.hypothesis,idea.derivation,
+        idea.difference,idea.innovation,idea.status,
         idea.created_at.isoformat(),str(idea.root_id),idea.version,str(idea.parent_idea_id) if idea.parent_idea_id else None,
-        int(idea.is_user_edited),str(idea.generation_run_id) if idea.generation_run_id else None,idea.experiment.model_dump_json()))
+        int(idea.is_user_edited),str(idea.generation_run_id) if idea.generation_run_id else None))
     chosen = {(str(choice.note_id), str(choice.item_id)) for choice in draft.sources}
     for value in facts:
         if (value['note_id'],value['item_id']) not in chosen:
@@ -143,7 +141,7 @@ def insert(conn, draft: IdeaDraft, facts: list[dict], *, base: Idea | None = Non
 
 
 def save(settings: Settings, draft: IdeaDraft, base_id: UUID | None, status: str) -> Idea:
-    facts, _, _ = inputs(settings, draft.sources)
+    facts = inputs(settings, draft.sources)[0] if draft.sources else []
     with db.transaction(settings.db_path) as conn:
         base = None
         if base_id:

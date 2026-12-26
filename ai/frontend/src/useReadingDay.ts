@@ -18,8 +18,24 @@ export function useReadingDay(documentId: string, page: number, total: number, a
     const element = area.current
     if (!element) return
     let visible = false, active = true, lastAttempt = ''
+    let ticking = 0, lastInteraction = performance.now()
+    function flush() {
+      if (!ticking) return
+      const seconds = Math.floor((Math.min(performance.now(), lastInteraction + 60_000) - ticking) / 1000)
+      ticking = 0
+      if (seconds > 0) void fetch('/api/documents/' + documentId + '/reading-time?seconds=' + Math.min(seconds, 30),
+        { method: 'POST', keepalive: true }).catch(() => {})
+    }
+    function tick() {
+      const { page, total } = currentPage()
+      const now = performance.now()
+      if (!visible || document.hidden || !document.hasFocus() || !page || !total || now - lastInteraction >= 60_000) flush()
+      else if (!ticking) ticking = now
+    }
     setError('')
     function logReading() {
+      lastInteraction = performance.now()
+      tick()
       const { page, total } = currentPage()
       if (!visible || document.hidden || !page || !total) return
       seen.current.add(page)
@@ -42,11 +58,20 @@ export function useReadingDay(documentId: string, page: number, total: number, a
       logReading()
     }, { threshold: 0.01 })
     observer.observe(element)
+    const interval = window.setInterval(() => { flush(); tick() }, 15000)
+    window.addEventListener('blur', flush)
+    window.addEventListener('focus', logReading)
+    window.addEventListener('pagehide', flush)
     document.addEventListener('visibilitychange', logReading)
     // Resume after midnight on interaction, without counting an idle open tab.
     element.addEventListener('scroll', logReading)
     element.addEventListener('pointerdown', logReading)
     return () => {
+      flush()
+      window.clearInterval(interval)
+      window.removeEventListener('blur', flush)
+      window.removeEventListener('focus', logReading)
+      window.removeEventListener('pagehide', flush)
       active = false
       onPageVisible.current = () => {}
       observer.disconnect()

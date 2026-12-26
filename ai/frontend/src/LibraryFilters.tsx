@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { statusLabels } from './readingActivity'
 
-export const emptyFilters = { q: '', title: '', author: '', abstract: '', keyword: '', tag: '', reading_status: '', read_on: '' }
-const labels = { title: '题目', author: '作者', abstract: '摘要', keyword: '论文关键词', tag: '标签' }
+export const emptyFilters = { q: '', title: '', author: '', abstract: '', keyword: '', tag: '', year: '', reading_status: '', read_on: '' }
+const labels = { title: '题目', author: '作者', abstract: '摘要', keyword: '论文关键词', tag: '标签', year:'出版年份' }
 type Filters = typeof emptyFilters
 type Props = {
   filters: Filters; onChange: (filters: Filters) => void; onReset: () => void

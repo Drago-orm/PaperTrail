@@ -2,12 +2,11 @@ import { useEffect, useState } from 'react'
 import { errorMessage, papers, request, type Paper } from './libraryApi'
 import { parseRun } from './researchApi'
 import { useRun } from './useRun'
-import { ArticleIdeaDescription, ResearchInputs, RunStatus } from './ResearchControls'
+import { ArticleIdeaDescription, RunStatus } from './ResearchControls'
 
 export default function PaperIdeaGenerator({ onGenerated }: { onGenerated: () => void }) {
   const [library, setLibrary] = useState<Paper[]>([])
   const [choice, setChoice] = useState('')
-  const [interest, setInterest] = useState(''), [resources, setResources] = useState('')
   const [error, setError] = useState(''), [loading, setLoading] = useState(true)
   const [historyLoading, setHistoryLoading] = useState(false)
   const { job, restore, submit, retry, running, taskError } = useRun(next => {
@@ -49,9 +48,8 @@ export default function PaperIdeaGenerator({ onGenerated }: { onGenerated: () =>
         {paper.title || doc.original_name} · 文件 v{doc.version}{doc.parse_status !== 'parsed' ? '（暂无可用文字）' : ''}
       </option>))}
     </select></label>
-    <ResearchInputs prefix="文章 Idea " interest={interest} resources={resources} onInterest={setInterest} onResources={setResources} disabled={running} />
     <button className="primary" disabled={running || loading || historyLoading || !choice}
-      onClick={() => void submit('/api/documents/' + choice + '/idea-runs', { interest, resources })}>
+      onClick={() => void submit('/api/documents/' + choice + '/idea-runs', {})}>
       {running ? 'AI 正在研读并生成…' : 'AI 研读并生成 Idea'}
     </button>
     {job && <RunStatus job={job}>

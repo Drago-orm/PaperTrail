@@ -351,6 +351,34 @@ try {
   await wait("document.querySelectorAll('.study-editor').length===1 && document.querySelector('.study-editor h3').textContent==='Smoke Replay'", 'stale or unrelated comparison selection')
   assert.ok(await evaluate("!document.querySelector('.reading-assistant')"), 'deleted attachment is still in the assistant')
   console.log('D01 scoped deletion and cancellation, both attachment versions gone, other papers retained')
+
+  operation = 'R01 dashboard, graph, library assistant and deep link'
+  await evaluate("location.hash='dashboard'")
+  await wait("document.querySelectorAll('.calendar a').length===182", 'calendar missing')
+  await evaluate("document.querySelector('.calendar a:last-child').click()")
+  await wait("location.hash.startsWith('#library?read_on=') && document.querySelectorAll('.library-paper-list li').length>0", 'day filter failed')
+  await evaluate("location.hash='graph/" + fixtures.old.paper_id + "'")
+  await wait("document.querySelector('.map-node.center')?.textContent.includes('Smoke Old Paper')", 'graph focus missing')
+  await evaluate("document.querySelector('.graph-actions a:last-child').click()")
+  await wait("document.querySelector('.scope-options input:checked') && document.querySelector('.global-layout textarea')", 'scope missing')
+  async function queryLibrary(question, action) {
+    await evaluate(`(()=>{const e=document.querySelector('.global-layout textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(question)});
+      e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+    await click(action, '.global-layout')
+  }
+  await queryLibrary('proof', '仅检索原文')
+  await wait("document.querySelector('.global-source')?.textContent.includes('Second page proof')", 'local search failed')
+  await queryLibrary('Locate proof', '发送')
+  await wait("document.querySelectorAll('.global-source').length===2", 'answer missing')
+  const payload = JSON.parse(requests.filter(r => r.url.endsWith('/api/research/questions')).at(-1).postData)
+  assert.deepEqual(payload.history, [])
+  assert.deepEqual(payload.paper_ids, [fixtures.old.paper_id])
+  await evaluate("document.querySelectorAll('.global-source')[1].click()")
+  await wait(`document.querySelector('.reading-source .evidence-highlight')?.dataset.evidenceId===${JSON.stringify(second.id)}`, 'wrong attachment or evidence')
+  await evaluate('history.back()')
+  await wait("location.hash.startsWith('#assistant/') && document.querySelectorAll('.global-source').length===2", 'conversation lost')
+  console.log('R01 dashboard, graph, private search, scoped question, citation and return passed')
 } catch (error) {
   console.error(operation + ': ' + error.message)
   process.exitCode = 1

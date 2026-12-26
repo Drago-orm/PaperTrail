@@ -148,6 +148,10 @@ MIGRATIONS = (SCHEMA_V1, (
         SELECT DISTINCT r.read_on, o.library_id FROM reading_days r
         JOIN paper_owners o ON o.original_id=r.paper_id
         JOIN papers p ON p.id=o.library_id WHERE p.removed=0""",
+), (
+    "ALTER TABLE ideas ADD COLUMN innovation TEXT NOT NULL DEFAULT ''",
+), (
+    "ALTER TABLE reading_days ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0 CHECK(seconds>=0)",
 ))
 
 PAPER_ARRAYS = ('authors', 'keywords', 'tags', 'tasks', 'methods', 'datasets')

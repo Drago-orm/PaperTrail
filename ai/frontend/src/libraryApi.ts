@@ -158,3 +158,6 @@ function positivePage(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : '未知错误'
+
+export const titleOf = (paper: Paper) => paper.title.trim() || paper.documents[0]?.original_name || '未命名文献'
+export const readable = (paper: Paper) => paper.documents.some(doc => doc.parse_status === 'parsed')

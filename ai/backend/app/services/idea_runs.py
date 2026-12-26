@@ -52,7 +52,7 @@ def execute_idea(worker, run):
         if not cached:
             reply = agent.generate(settings, facts, evidence, run.input_scope['conditions'])
             output.update(api_calls=reply.calls, usage=reply.usage, usage_complete=bool(reply.usage) and reply.calls == 1)
-            draft = agent.IdeaDraft.model_validate_json(reply.content)
+            draft = agent.GeneratedIdea.model_validate_json(reply.content)
             with db.transaction(settings.db_path) as conn:
                 idea = ideas.insert(conn, draft, facts, run_id=run.id)
                 output['idea_id'] = str(idea.id)
