@@ -144,7 +144,7 @@ def test_m04_bounds_and_model_not_configured(api, monkeypatch, tmp_path):
     stub(monkeypatch, [], calls)
     path, paper = open_document(api, sample(large=True))
     assert api.patch('/api/papers/'+paper, json={'title': '   '}).status_code == 200
-    assert api.post(path+'/metadata/ai', json={'fields':['abstract']}).status_code == 422
+    assert api.post(path+'/metadata/ai', json={'fields':['unsupported']}).status_code == 422
     assert api.post(path+'/metadata/ai', json={'fields':['title','title']}).status_code == 422
     assert api.post(path+'/metadata/ai', json={'fields':['title']}).status_code == 200
     assert len(calls) == 1 and len(calls[0]['first_page']) == 6000
@@ -156,3 +156,54 @@ def test_m04_bounds_and_model_not_configured(api, monkeypatch, tmp_path):
         assert response.status_code == 503
         assert '模型配置缺失' in response.json()['detail']
         assert client.post(f'/api/documents/{uuid4()}/metadata/ai', json={'fields':['title']}).status_code == 404
+
+
+def test_authors_preserve_raw_proof_and_independent_matches(monkeypatch):
+    raw = 'Alice Chen 1 Fran¸cois Martin 2 Daniela Green'
+    authors = ['Alice Chen', 'François Martin', 'No Such Author', 'Daniela Green']
+    stub(monkeypatch, [item('authors', authors, raw)], [])
+    preview = pdf_metadata.suggest_metadata(Settings(), raw, ['authors'])
+    candidate, = preview.candidates['authors']
+    assert candidate.values == [authors[0], authors[1], authors[3]]
+    assert candidate.evidence == raw and candidate.status == 'review'
+    assert preview.error and not preview.fill_values()
+
+
+def test_continued_abstract_is_local_and_preserves_saved_edits(api, monkeypatch):
+    pdf = make_pdf([[(40, 200, 'aBsTrAcT'), (40, 180, 'Efficient methods for lan-'), (40, 156, '* Equal contribution')],
+                    [(40, 776, 'Running title'), (40, 687, 'Figure 1: Results'), (40, 550, 'guage models.'),
+                     (40, 529, 'We validated them.'), (40, 480, '1. Introduction'), (40, 460, 'Unrelated.')]])
+    path, paper = open_document(api, pdf)
+    expected = 'Efficient methods for language models. We validated them.'
+    assert api.get('/api/papers').json()[0]['abstract'] == expected
+    preview = api.get(path+'/metadata').json()['candidates']['abstract'][0]
+    assert preview['values'] == [expected] and preview['status'] == 'ready'
+    calls = []
+    stub(monkeypatch, [], calls)
+    def identify():
+        return api.post(path+'/metadata/ai', json={'fields':['abstract']}).json()['candidates']
+    assert not identify()
+    api.patch('/api/papers/'+paper, json={'abstract':''})
+    assert identify()['abstract'][0] == {**preview, 'status':'review'}
+    assert not calls and api.get('/api/papers').json()[0]['abstract'] == ''
+
+
+def test_chinese_abstract_boundary_and_verbatim_ai_fallback(monkeypatch):
+    text = '【摘要】本文提出一种新方法，\n并验证了其效果。\n关键词：识别'
+    lines = [(line, (10, i*14, 120, i*14+10)) for i, line in enumerate(text.splitlines())]
+    monkeypatch.setattr(pdf_metadata, 'ordered_lines', lambda *_: (lines, False, 0))
+    from types import SimpleNamespace
+    page = SimpleNamespace(extract_words=lambda **kw: [])
+    assert pdf_metadata.labelled_abstract(SimpleNamespace(pages=[page])) == ('本文提出一种新方法，并验证了其效果。', True)
+    excerpt = 'We tested a new framework.'
+    stub(monkeypatch, [item('abstract', [excerpt], excerpt)], [])
+    assert pdf_metadata.suggest_metadata(Settings(), 'Summary: '+excerpt, ['abstract']).candidates['abstract'][0].values == [excerpt]
+    assert not pdf_metadata.suggest_metadata(Settings(), 'Summary: Unrelated.', ['abstract']).candidates
+
+
+def test_affiliations_are_not_authors(monkeypatch):
+    raw = 'Marc Berndt\nDepartment of Computer Science, ETH Zurich\nDaphn´e Chopard\nUniversity Hospital Zurich'
+    names = ['Marc Berndt', 'Computer Science', 'ETH Zurich', 'Daphné Chopard', 'University Hospital Zurich']
+    stub(monkeypatch, [item('authors', names, raw)], [])
+    result = pdf_metadata.suggest_metadata(Settings(), raw, ['authors'])
+    assert result.candidates['authors'][0].values == ['Marc Berndt', 'Daphné Chopard']

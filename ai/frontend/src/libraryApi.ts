@@ -17,7 +17,7 @@ export function onPaperDeleted(update: (paperId: string, documents: Set<string>)
 export type Evidence = {
   id: string; physical_page: number; text: string; bbox: number[]; page_width: number; page_height: number
 }
-export const metadataFields = ['title', 'authors', 'keywords'] as const
+export const metadataFields = ['title', 'authors', 'keywords', 'abstract'] as const
 export type MetadataField = typeof metadataFields[number]
 type MetadataCandidate = { values: string[]; source: 'embedded' | 'first_page' | 'ai'; status: 'ready' | 'review'; evidence?: string | null }
 export type MetadataPreview = { candidates: Partial<Record<MetadataField, MetadataCandidate[]>>; error: string | null }

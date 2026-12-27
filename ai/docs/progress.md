@@ -2,7 +2,7 @@
 
 ## 2026-11-17 · 步骤 00：保存计划并准备 Git
 
-- 范围：仅保存[实施计划](../plan.md)、确认 Git 配置和记录本步过程；没有实现应用或创建后续模块。
+- 范围：仅保存[实施计划](../../plan.md)、确认 Git 配置和记录本步过程；没有实现应用或创建后续模块。
 - 应用项目根目录：`E:\project\chuanzhi\ai`；Git 根目录：`E:\project\chuanzhi`；分支：`main`。
 - 用户指定远端：`origin` → `https://github.com/Drago-orm/PaperTrail.git`，已配置并读取远端 `main`。
 - 复用根 `.gitignore`，不新增重复规则。`ai/` 下环境文件、数据、依赖、构建产物和 Python 缓存均被忽略；`.env.example` 可跟踪。

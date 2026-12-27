@@ -12,6 +12,7 @@ from app.agents.client import ModelError, complete
 from app.config import PROJECT_ROOT, Settings
 from app.schemas import Schema
 from app.services.pdf_import import ImportRejected, original_pdf
+from app.services.pdf_text import join_lines, restore_spaces
 from app.services.retrieval import MAX_CHARS
 from app.services.workflow import digest
 
@@ -45,6 +46,11 @@ class LibraryQuestion(Query):
 class Reply(Schema):
     answer: str = Field(min_length=1, max_length=6000)
     citations: list[StrictInt] = Field(max_length=6)
+
+
+class LibraryReply(Reply):
+    # Validate every returned line before limiting what is displayed.
+    citations: list[StrictInt] = Field(max_length=200)
 
 
 @dataclass
@@ -163,19 +169,80 @@ def respond(settings: Settings, request: Query, selected):
     prompt = (PROJECT_ROOT / 'prompts/assistant-v1.md').read_text(encoding='utf-8')
     if multi:
         prompt += '\n按 paper 编号和 titles 区分各篇，' \
-                  '对比时注明文献编号和各自的依据，区分原文事实与推断。不要推断未检索到的文献。'
+                  '对比时注明文献编号和各自的依据，区分原文事实与推断。不要推断未检索到的文献。' \
+                  'answer 是简短的纯文本字符串。citations 只能是整数数组，全部论文合计最多 6 个行号，优先每篇各选一条。'
     reply = complete(settings, prompt, json.dumps(payload, ensure_ascii=False))
     try:
-        result = Reply.model_validate_json(reply.content)
+        result = (LibraryReply if multi else Reply).model_validate_json(reply.content)
     except ValidationError as exc:
         raise ModelError('助手返回格式无效，请重新提问') from exc
     if not result.answer.strip() or any(n < 1 or n > len(selected) for n in result.citations):
         raise ModelError('助手回答为空或引用超出本次原文范围，请重试')
-    ids = [selected[n-1]['id'] for n in dict.fromkeys(result.citations)]
+    cited = [selected[n-1] for n in dict.fromkeys(result.citations)]
+    if multi and len(cited) > 6:
+        # Keep the first source for each paper even if the last paper is cited late.
+        first = {}
+        for row in cited:
+            first.setdefault(row['paper'], row)
+        cited = [*first.values(), *cited]
+    ids = list(dict.fromkeys(row['id'] for row in cited))[:6]
     return {
         'answer': result.answer.strip() if ids else '本次检索到的原文不足以回答这个问题。可以补充页码、术语或实验名称后再问。',
         'evidence_ids': ids,
     }
+
+
+METHOD_QUESTION = re.compile(r'方法|算法|技术路线|模型架构|\b(?:methods?|methodology|approaches|approach|algorithms?)\b', re.I)
+METHOD_HEADING = re.compile(
+    r'(?:materials?and|research|proposed|our|the|system|model|network|search|experimental)?'
+    r'(?:methods?|methodology|approach|architecture|algorithms?|framework|design|procedure)'
+    r'|(?:本文|研究|实验|材料与|资料与|对象与|所提|提出的)?(?:方法|设计|模型|算法|框架|技术路线|模型架构)')
+METHOD_CUE = re.compile(
+    r'\bwe (?:propose|present|introduce|develop|use|adopt|employ|design)|\b(?:our|proposed) (?:approach|model|method)'
+    r'|\b(?:framework|algorithm|methodology|architecture|methods?)\b|(?:本文|我们|本研究).{0,8}(?:提出|采用|设计|构建|使用)|研究方法', re.I)
+
+
+def method_passages(lines):
+    """Prefer the opening of method sections. Keep each excerpt on its source page."""
+    ranked = []
+    section = 0
+    group = []
+
+    def flush():
+        if group:
+            text = join_lines(row['text'] for row in group)
+            score = section or (5 if METHOD_CUE.search(text) else 0)
+            if score:
+                ranked.append((score, {**group[0], 'text': text, 'end_id': group[-1]['id']}))
+            group.clear()
+
+    for row in lines:
+        text = row['text'].strip()
+        heading = re.sub(r'[^a-z\u3400-\u9fff]', '', text.casefold()) if len(text) < 80 else ''
+        heading = re.sub(r'^[ivx]+(?=references|bibliography|methods|approach)', '', heading)
+        if heading in ('references', 'bibliography', 'literaturecited', '参考文献', '参考资料'):
+            break
+        method = METHOD_HEADING.fullmatch(heading)
+        if method or re.fullmatch(r'abstract|introduction|relatedwork|results(?:anddiscussion)?|discussion|conclusions?|'
+                                  r'摘要|引言|相关工作|实验结果|结果与讨论|讨论|结论', heading) or re.match(r'^\d+(?:\.\d+)*[.)]?\s+[A-Z\u3400-\u9fff]', text):
+            flush()
+            subsection = section and re.match(r'^\d+\.\d+', text)
+            section = 20 if method else (10 if subsection else 0)
+            continue
+        if not text or text.isdigit():
+            continue
+        if re.match(r'^(?:methods?|methodology|approach|研究方法|方法)\s*[:：—]', text, re.I):
+            flush()
+            section = 20
+        if group and group[-1]['physical_page'] != row['physical_page']:
+            flush()
+        group.append(row)
+        if len(group) >= 7 or re.search(r'[。！？.!?]$', text):
+            flush()
+            if section:
+                section = 10
+    flush()
+    return sorted(ranked, key=lambda item: -item[0])
 
 
 def library_answer(settings: Settings, request: LibraryQuestion):
@@ -183,6 +250,7 @@ def library_answer(settings: Settings, request: LibraryQuestion):
     scope = {str(key) for key in request.paper_ids}
     matches = {}
     words = query_terms(request.question)
+    methods = METHOD_QUESTION.search(request.question)
     with db.transaction(settings.db_path, write=False) as conn:
         documents = conn.execute('''SELECT d.id,d.sha256,p.id AS paper_id,p.title,p.keywords,p.tags,d.original_name
             FROM documents d JOIN paper_owners o ON o.original_id=d.paper_id JOIN papers p ON p.id=o.library_id
@@ -195,7 +263,11 @@ def library_answer(settings: Settings, request: LibraryQuestion):
             if not lines:
                 continue
             title = doc['title'].strip() or doc['original_name']
-            if request.search_only:
+            if methods:
+                hits = method_passages(lines)
+                score = hits[0][0] if hits else 0
+                excerpt = [row for _, row in hits[:1 if request.search_only else 8]]
+            elif request.search_only:
                 # A local search result must contain a term in the actual quoted line.
                 score, index = max((len(words & terms(row['text'])), i) for i, row in enumerate(lines))
                 excerpt = lines[index]
@@ -208,8 +280,10 @@ def library_answer(settings: Settings, request: LibraryQuestion):
         if scope - matches.keys():
             raise ValueError('所选文献已移除、合并或没有可用原文，请重新选择')
         ranked = sorted(matches.values(), key=lambda v: -v[0])
-        if request.search_only:
+        if request.search_only or methods:
             ranked = [match for match in ranked if match[0]]
+            if methods and not ranked:
+                return {'answer': '没有找到明确的方法章节或方法描述，请尝试搜索具体算法名称。', 'sources': []}
         elif not scope and ranked:
             # The first window and section headings alone earn two points.
             relevant = [match for match in ranked if match[0] > 2]
@@ -221,14 +295,26 @@ def library_answer(settings: Settings, request: LibraryQuestion):
         quota = min(6, len(ranked))
         for _, doc, title, excerpt in ranked:
             try:
-                original_pdf(settings, UUID(doc['id']), doc['sha256']).close()
+                with original_pdf(settings, UUID(doc['id']), doc['sha256']) as stream:
+                    if methods:
+                        restore_spaces(stream, excerpt)
             except (OSError, ImportRejected, LookupError):
                 if scope:
                     raise ValueError('所选 PDF 缺失或已变更，请检查原文件后重试') from None
                 continue
             meta = dict(paper=count+1, title=title, paper_id=doc['paper_id'], document_id=doc['id'])
-            chunk = [excerpt] if request.search_only else passages(
-                indexed_lines(conn, doc['id']), request, MAX_CHARS // quota, 200 // quota)
+            if methods and request.search_only:
+                chunk = excerpt
+                # Don't end a local quote mid-sentence at the window boundary.
+                quote = chunk[0]['text']
+                complete = re.match(r'.*(?:[。！？]|[.!?](?=\s|$))', quote)
+                if complete:
+                    chunk[0]['text'] = complete[0]
+            elif methods:
+                chunk = passages(excerpt, request, MAX_CHARS // quota)
+            else:
+                chunk = [excerpt] if request.search_only else passages(
+                    indexed_lines(conn, doc['id']), request, MAX_CHARS // quota, 200 // quota)
             selected.extend({**row, **meta} for row in chunk)
             count += 1
             if count == quota:

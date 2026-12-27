@@ -9,18 +9,18 @@ from typing import Literal
 from uuid import UUID
 
 import pdfplumber
-from pdfplumber.utils import cluster_objects
 from pydantic import BaseModel, Field
 
 from app import db
 from app.config import Settings
 from app.schemas import Document, EvidenceBlock, Paper
 from app.services.pdf_metadata import AI_TEXT_LIMIT, MetadataField, MetadataPreview, inspect_metadata, suggest_metadata
+from app.services.pdf_text import ordered_lines
 from app.services.storage import document_path, store_document
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 200
-PARSER_VERSION = f"papertrail-lines-2/pdfplumber-{pdfplumber.__version__}"
+PARSER_VERSION = f"papertrail-lines-3/pdfplumber-{pdfplumber.__version__}"
 IMPORT_LOCK = Lock()
 
 
@@ -49,96 +49,6 @@ class ImportResult(BaseModel):
     evidence: list[EvidenceBlock]
 
 
-def ordered_lines(page, words):
-    rows = [sorted(row, key=lambda word: word['x0']) for row in cluster_objects(words, 'top', 3)]
-    if not rows:
-        return [], False, 0
-
-    tops = [min(word['top'] for word in row) for row in rows]
-    min_gap = max(8, page.width * .013)
-    gaps = [[(left['x1'], right['x0']) for left, right in zip(row, row[1:])
-             if right['x0'] - left['x1'] >= min_gap] for row in rows]
-    best = None
-    # One gutter must recur across at least three rows. Separate sections with a large vertical gap.
-    for x in range(round(page.width * .38), round(page.width * .62) + 1, 2):
-        bands = []
-        anchors = []
-        for index, row_gaps in enumerate(gaps):
-            if not any(left <= x <= right for left, right in row_gaps):
-                continue
-            if anchors and tops[index] - tops[anchors[-1]] > 132:
-                if len(anchors) >= 3:
-                    bands.append(anchors)
-                anchors = []
-            anchors.append(index)
-        if len(anchors) >= 3:
-            bands.append(anchors)
-        if not bands:
-            continue
-        crossings = sum(any(word['x0'] < x < word['x1'] for word in rows[i])
-                        for band in bands for i in range(band[0], band[-1] + 1))
-        score = (sum(map(len, bands)), -crossings, -abs(x - page.width / 2))
-        if best is None or score > best[0]:
-            best = score, x, bands
-
-    def line(row):
-        return (' '.join(word['text'] for word in row),
-                (row[0]['x0'], min(word['top'] for word in row),
-                 max(word['x1'] for word in row), max(word['bottom'] for word in row)))
-
-    def ambiguous(index):
-        return any(left <= page.width * .62 and right >= page.width * .38
-                   and right - left > page.width * .10 for left, right in gaps[index])
-
-    lines, skipped = [], 0
-
-    def append_full(start, stop):
-        nonlocal skipped
-        for index in range(start, stop):
-            if ambiguous(index):
-                skipped += 1
-            else:
-                lines.append(line(rows[index]))
-
-    if best is None:
-        append_full(0, len(rows))
-        return lines, False, skipped
-
-    _, gutter, bands = best
-
-    def one_side(index):
-        return all(word['x1'] <= gutter for word in rows[index]) or rows[index][0]['x0'] >= gutter
-
-    cursor = 0
-    for band in bands:
-        start, end = band[0], band[-1]
-        while start > cursor and tops[start] - tops[start - 1] < 26 and one_side(start - 1):
-            start -= 1
-        while end + 1 < len(rows) and tops[end + 1] - tops[end] < 26 and one_side(end + 1):
-            end += 1
-        append_full(cursor, start)
-        left_lines, right_lines = [], []
-        for index in range(start, end + 1):
-            row = rows[index]
-            if any(word['x0'] < gutter < word['x1'] for word in row) or (
-                not one_side(index) and not any(left <= gutter <= right for left, right in gaps[index])
-            ) or any(
-                right - left > page.width * .10 and not left <= gutter <= right for left, right in gaps[index]
-            ):
-                skipped += 1
-                continue
-            left, right = [w for w in row if w['x1'] <= gutter], [w for w in row if w['x0'] >= gutter]
-            if left:
-                left_lines.append(line(left))
-            if right:
-                right_lines.append(line(right))
-        lines.extend(left_lines)
-        lines.extend(right_lines)
-        cursor = end + 1
-    append_full(cursor, len(rows))
-    return lines, True, skipped
-
-
 def inspect_pdf(stream, document_id: UUID) -> tuple[ParseReport, list[EvidenceBlock]]:
     report = ParseReport(status="failed")
     blocks = []
@@ -159,7 +69,7 @@ def inspect_pdf(stream, document_id: UUID) -> tuple[ParseReport, list[EvidenceBl
                 if page.rotation:
                     report.warnings.append(f"第 {number} 页旋转，未提取；尚不支持可靠旋转定位")
                     continue
-                words = page.extract_words()
+                words = page.extract_words(x_tolerance=1.5)
                 if not words:
                     report.warnings.append(f"第 {number} 页无可提取文字（可能为空白或扫描页）；未执行 OCR")
                     continue
@@ -283,15 +193,25 @@ def preview_metadata(settings: Settings, document_id: UUID, fields: list[Metadat
             local = inspect_metadata(pdf)
             if fields is None:
                 return local
-            first_page = (pdf.pages[0].extract_text() or '')[:AI_TEXT_LIMIT] if pdf.pages else ''
+            first_page = (pdf.pages[0].extract_text(x_tolerance=1.5) or '')[:AI_TEXT_LIMIT] if pdf.pages else ''
     except Exception as exc:
         return MetadataPreview(error=f'PDF 元数据读取失败（{type(exc).__name__}）')
     if not first_page.strip():
         return MetadataPreview(error='首页没有可选文字，请使用文字型 PDF。本次未调用模型。')
     available = local.fill_values()
-    missing = [field for field in fields if field not in available and (
-        not saved[field].strip() if field == 'title' else not any(value.strip() for value in saved[field])
+    blank = [field for field in fields if not (
+        saved[field].strip() if isinstance(saved[field], str) else any(value.strip() for value in saved[field])
     )]
+    missing = [field for field in blank if field not in available]
+    # Return the complete, locally grounded abstract even for an older PDF's AI preview.
+    # The model still receives at most the first page, never the continuation.
+    if 'abstract' in blank and 'abstract' in available:
+        preview = suggest_metadata(settings, first_page, missing) if missing else MetadataPreview()
+        preview.candidates['abstract'] = [candidate.model_copy(update={'status': 'review'})
+                                          for candidate in local.candidates['abstract']]
+        if len(preview.candidates) == 1:
+            preview.error = None
+        return preview
     if not missing:
         return MetadataPreview(error='所选字段已有内容或可用本地规则补填。本次未调用模型。')
     return suggest_metadata(settings, first_page, missing)

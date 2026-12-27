@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { citationRange, evidenceClauses, type Selection } from './evidence'
 import Reader from './Reader'
+import { replaceHash } from './navigation'
 import ReadingAssistant from './ReadingAssistant'
 import Notes from './Notes'
 import Duplicates from './Duplicates'
@@ -14,7 +16,7 @@ const statuses: Record<string, string> = statusLabels
 type Draft = { title: string; authors: string; abstract: string; keywords: string; tags: string; doi: string; year: string }
 const toDraft = (paper:Paper):Draft=>({title:paper.title,authors:paper.authors.join('\n'),abstract:paper.abstract,
   keywords:paper.keywords.join('\n'),tags:paper.tags.join('\n'),doi:paper.doi,year:paper.year===null?'':String(paper.year)})
-const metadataLabels = { title: '题目', authors: '作者', keywords: '关键词' }
+const metadataLabels = { title: '题目', authors: '作者', keywords: '关键词', abstract: '摘要' }
 
 export default function Library({ active, workbench, targetId, query }: { active: boolean; workbench: boolean; targetId: string; query: string }) {
   const [filters, setFilters] = useState(emptyFilters)
@@ -35,7 +37,8 @@ export default function Library({ active, workbench, targetId, query }: { active
   const [loadedReport, setReport] = useState<Result | null>(null)
   const report = loadedReport?.document.id === documentId ? loadedReport : null
   const [reportError, setReportError] = useState('')
-  const [evidence, setEvidence] = useState<Evidence | null>(null)
+  const [evidence, setEvidence] = useState<Selection | null>(null)
+  const clauses = useMemo(() => evidenceClauses(report?.evidence ?? []), [report])
   const [preview, setPreview] = useState<{ documentId: string; mode: 'local' | 'ai'; data: MetadataPreview } | null>(null)
   const [metadataError, setMetadataError] = useState('')
   const aiRequest = useRef<AbortController | null>(null)
@@ -44,7 +47,7 @@ export default function Library({ active, workbench, targetId, query }: { active
   const savedMetadata = selected ? toDraft(selected) : null
   const localMetadata = preview?.mode === 'local' && preview.documentId === documentId ? preview.data : report?.report.metadata
   const aiFields = metadataFields.filter(field => draft && savedMetadata && !draft[field].trim() && !savedMetadata[field].trim()
-    && !localMetadata?.candidates[field]?.some(item => item.status === 'ready'))
+    && (field === 'abstract' || !localMetadata?.candidates[field]?.some(item => item.status === 'ready')))
   const [focused, setFocused] = useState(false)
   const sourcePane = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
@@ -74,6 +77,7 @@ export default function Library({ active, workbench, targetId, query }: { active
   const params = new URLSearchParams(query)
   const attachment = params.get('doc')
   const citation = params.get('evidence')
+  const lastCitation = params.get('end')
   useEffect(() => {
     if (!active || !query) return
     const values = new URLSearchParams(query)
@@ -101,10 +105,10 @@ export default function Library({ active, workbench, targetId, query }: { active
 
   useEffect(() => {
     if (!workbench || !citation || report?.document.id !== attachment || selected?.id !== targetId) return
-    const block = report.evidence.find(value => value.id === citation)
+    const block = citationRange(report.evidence, citation, lastCitation)
     if (block) jumpToEvidence(block)
     else setSelectionError('该引用已失效，请重新检索')
-  }, [workbench, citation, report, attachment, targetId, selected?.id])
+  }, [workbench, citation, lastCitation, report, attachment, targetId, selected?.id])
 
   useEffect(() => {
     if (!active) return
@@ -289,15 +293,22 @@ export default function Library({ active, workbench, targetId, query }: { active
     finally { setBusy(false) }
   }
 
+  function updateFilters(next: typeof emptyFilters) {
+    setFilters(next)
+    if (!active || !query) return
+    const search = new URLSearchParams(Object.entries(next).filter(([, value]) => value))
+    replaceHash(search.size ? '#library?' + search : '#library')
+  }
+
   function showLibrary(values: Partial<typeof emptyFilters> = {}) {
     setRemoved(false)
-    setFilters({ ...emptyFilters, ...values })
+    updateFilters({ ...emptyFilters, ...values })
   }
 
   function toggleRemoved(value: boolean) {
     setRemoved(value)
     setNotice('')
-    setFilters({ ...emptyFilters })
+    updateFilters({ ...emptyFilters })
   }
 
   return <>
@@ -320,7 +331,7 @@ export default function Library({ active, workbench, targetId, query }: { active
         <h2>{removed ? '移除区' : '我的文献'} <small>{loading ? '…' : items.length}</small></h2>
         <label className="removed-control"><input type="checkbox" checked={removed} onChange={e => toggleRemoved(e.target.checked)} />显示移除区</label>
       </div>
-      <LibraryFilters filters={filters} onChange={setFilters} removed={removed} onRemoved={toggleRemoved}
+      <LibraryFilters filters={filters} onChange={updateFilters} removed={removed} onRemoved={toggleRemoved}
         onReset={() => { showLibrary(); setRefresh(v => v + 1) }} />
       <Bibliography items={items} selected={selected} disabled={busy||loading} onImported={() => { showLibrary(); setRefresh(v => v + 1) }}
         onChoose={async id=>{const all=await papers('removed=false');const paper=all.find(p=>p.id===id);if(!paper)throw Error('导入条目已移除或合并，请刷新文献库');setFilters(emptyFilters);setRemoved(false);choose(paper);setRefresh(v=>v+1)}}/>
@@ -400,13 +411,13 @@ export default function Library({ active, workbench, targetId, query }: { active
               {reportError && <p role="alert">{reportError}</p>}
               {!report && !reportError && <p role="status">正在加载原文证据…</p>}
               {report?.evidence.length === 0 && <p>没有可靠证据块，请查看文献信息中的解析报告。</p>}
-              {!!report?.evidence.length && <ul className="evidence-list">{report.evidence.map(block => <li key={block.id}>
-                <button data-evidence-id={block.id} aria-current={evidence?.id === block.id ? 'true' : undefined} onClick={() => jumpToEvidence(block)}>
+              {!!clauses.length && <ul className="evidence-list">{clauses.map((block, i) => <li key={i}>
+                <button data-evidence-id={block.id} aria-current={(evidence?.spans ? evidence.spans === block.spans : evidence?.id === block.id) || undefined} onClick={() => jumpToEvidence(block)}>
                   <strong>第 {block.physical_page} 页</strong> · {block.text}
                 </button>
               </li>)}</ul>}
             </section>
-            <Notes key={documentId} documentId={documentId} extraction={report} extractionError={reportError}
+            <Notes key={documentId} visible={workbench} documentId={documentId} extraction={report} extractionError={reportError}
               extractionBusy={busy} onReextract={reextract} onEvidence={id => {
               const block = report?.evidence.find(b => b.id === id)
               if (block) jumpToEvidence(block)
@@ -423,7 +434,7 @@ export default function Library({ active, workbench, targetId, query }: { active
             </>}
             <button type="button" disabled={busy} onClick={() => void fillFromPdf()}>从当前 PDF 补填空白字段</button>
             {(aiFields.length > 0 || aiBusy) && <>
-              <p id="metadata-ai-disclosure">点击 AI 识别会将当前 PDF 首页最多 6000 个字符的可选文字和待识别字段发送给已配置的模型服务。结果需人工确认。</p>
+              <p id="metadata-ai-disclosure">优先在本地提取标注的摘要，必要时读取第二页续文。AI 识别仅发送首页最多 6000 个字符和待识别字段，结果需人工确认。</p>
               <button type="button" disabled={busy || aiBusy} aria-describedby="metadata-ai-disclosure" onClick={() => void identifyWithAI()}>
                 {aiBusy ? 'AI 识别中…' : 'AI 识别空白字段'}
               </button>
@@ -433,13 +444,13 @@ export default function Library({ active, workbench, targetId, query }: { active
               {filled.length ? `已补填${filled.map(field => metadataLabels[field]).join('、')}，核对后保存。`
                 : preview.mode === 'local' && Object.values(metadata.candidates).some(list => list.some(value => value.status === 'ready'))
                   ? '可补填的字段已有内容，草稿保持原样。'
-                  : Object.keys(metadata.candidates).length ? '仅有待人工确认的候选。' : '未提取到候选。'}
+                  : Object.keys(metadata.candidates).length ? '仅有待人工确认的候选。' : metadata.error || '未提取到候选。'}
             </p>}
-            {metadata?.error && <p>{metadata.error}</p>}
+            {metadata?.error && (!preview || Object.keys(metadata.candidates).length > 0) && <p>{metadata.error}</p>}
             {metadataFields.flatMap(field => (metadata?.candidates[field] ?? []).map(candidate => <p key={field+candidate.source}>
-              {metadataLabels[field]} · {candidate.source === 'ai' ? 'AI 首页识别' : candidate.source === 'embedded' ? 'PDF 内嵌' : 'PDF 首页'}
+              {metadataLabels[field]} · {candidate.source === 'ai' ? 'AI 首页识别' : candidate.source === 'embedded' ? 'PDF 内嵌' : field === 'abstract' ? 'PDF 摘要段' : 'PDF 首页'}
               {candidate.status === 'review' ? ' · 待人工确认' : ''}：{candidate.values.join('；')}
-              {candidate.evidence && <q>{candidate.evidence}</q>}
+              {candidate.evidence && <><br/>核对原文{field === 'authors' && '（可能包含单位）'} <q>{candidate.evidence}</q></>}
               {candidate.status === 'review' && <button type="button"
                 disabled={busy || !!draft[field].trim() || !!savedMetadata?.[field].trim()}
                 onClick={() => fillDraft({ [field]: candidate.values })}>采用候选</button>}

@@ -6,12 +6,12 @@ import { activityChanged } from './readingActivity'
 export function useReadingDay(documentId: string, page: number, total: number, area: RefObject<HTMLElement | null>) {
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const seen = useRef(new Set<number>())
+  const finished = useRef(false)
   const onPageVisible = useRef<() => void>(() => {})
   const currentPage = useEffectEvent(() => ({ page, total }))
 
   useEffect(() => {
-    seen.current.clear()
+    finished.current = false
   }, [documentId])
 
   useEffect(() => {
@@ -38,14 +38,15 @@ export function useReadingDay(documentId: string, page: number, total: number, a
       tick()
       const { page, total } = currentPage()
       if (!visible || document.hidden || !page || !total) return
-      seen.current.add(page)
-      const progress = seen.current.size === total ? 'read' : 'reading'
+      if (page === total) finished.current = true
+      const progress = finished.current ? 'read' : 'reading'
       const key = new Date().toDateString() + progress
       if (key === lastAttempt) return
       lastAttempt = key
       void request('/api/documents/' + documentId + '/reading-day?progress=' + progress, { method: 'PUT' })
         .then(value => {
-          if (active && lastAttempt === key) setError('')
+          if (lastAttempt !== key) return
+          if (active) setError('')
           if (record(value) && typeof value.paper_id === 'string' && typeof value.reading_status === 'string') {
             window.dispatchEvent(new CustomEvent(activityChanged, { detail: value }))
           }

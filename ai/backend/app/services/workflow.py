@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from langgraph.graph import END, START, StateGraph
 
 from app import db
-from app.agents import reading, verification, writing, paper_reading
+from app.agents import reading, verification, writing, paper_reading, workflow_analysis
 from app.agents.client import Completion, ModelError, request_timeout
 from app.config import PROJECT_ROOT, Settings
 from app.schemas import Note, Run
@@ -29,13 +29,16 @@ def config_digest(settings: Settings) -> str:
 
 
 def cache_key(settings: Settings, role: str, scope: dict, note: Note | None, evidence) -> str:
-    versions = {'reading': [reading.PROMPT_VERSION], 'writing': [writing.PROMPT_VERSION],
+    versions = {'reading': [workflow_analysis.READING_PROMPT], 'writing': [writing.PROMPT_VERSION],
                 'verification': [verification.PROMPT_VERSION, verification.REVISION_PROMPT_VERSION]}[role]
     if role == 'reading' and scope.get('paper_idea'):
         versions = [paper_reading.PROMPT_VERSION]
     if role == 'verification' and scope.get('paper_idea'):
         versions = [paper_reading.VERIFICATION_PROMPT_VERSION]
+    contract = (workflow_analysis.CHECK_FORMAT + workflow_analysis.REVISE_FORMAT
+                if role == 'verification' else workflow_analysis.FORMAT)
     return digest({'schema': 1, 'role': role, 'config': config_digest(settings),
+        **({} if scope.get('paper_idea') else {'format': contract}),
         'file': {key: scope[key] for key in ('sha256', 'parse_version')},
         'scope': {key: scope.get(key) for key in ('section', 'query', 'conditions', 'revision_limit')},
         **({'paper_idea': True} if scope.get('paper_idea') else {}),
@@ -206,11 +209,12 @@ def _execute_workflow(worker: ReadingWorker, run: Run):
                 result = base
                 reply = Completion('', None, 0)
             elif role in {'reading', 'writing'}:
-                reading_agent = paper_reading if run.input_scope.get('paper_idea') else reading
-                reply = (reading_agent.read(settings, evidence) if role == 'reading'
-                         else writing.read(settings, evidence, base.items, run.input_scope['conditions']))
-                items = (reading_agent.validate_output(reply.content, evidence) if role == 'reading'
-                         else writing.validate_output(reply.content, evidence))
+                if run.input_scope.get('paper_idea'):
+                    reply = paper_reading.read(settings, evidence)
+                    items = paper_reading.validate_output(reply.content, evidence)
+                else:
+                    reply = workflow_analysis.request(settings, evidence, role, base, run.input_scope['conditions'])
+                    items = workflow_analysis.validate(reply.content, evidence, role)
                 result = Note(paper_id=base.paper_id if base else document_paper(settings, run.document_id),
                     document_id=run.document_id, version=base.version+1 if base else 1,
                     parent_note_id=base.id if base else None, items=items if role == 'reading' else base.items,

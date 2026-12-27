@@ -5,7 +5,7 @@ import time
 from uuid import uuid4
 
 from app import db
-from app.agents import verification, paper_reading
+from app.agents import verification, paper_reading, workflow_analysis
 from app.schemas import Note, Run
 from app.services.reading_runs import ReadingWorker, note_from_row, safe_error
 from app.services.retrieval import context
@@ -47,7 +47,9 @@ def execute_verification(worker: ReadingWorker, run: Run):
         worker.stage(run, 'revising' if issues is not None else ('rechecking' if phase == 'recheck' else 'verifying'))
         try:
             focused = run.input_scope.get('paper_idea') and issues is None
-            reply = (paper_reading.request_verification(settings, items, evidence) if focused
+            numbered = run.input_scope.get('parent_run_id') and not run.input_scope.get('paper_idea')
+            reply = (workflow_analysis.check(settings, items, evidence, issues) if numbered
+                     else paper_reading.request_verification(settings, items, evidence) if focused
                      else verification.request(settings, items, evidence, issues=issues))
             output['api_calls'] += reply.calls
             if reply.usage:
@@ -57,7 +59,9 @@ def execute_verification(worker: ReadingWorker, run: Run):
                 output['usage'] = usage
             if not reply.usage or reply.calls != 1:
                 output['usage_complete'] = False
-            parsed = (paper_reading.validate_verification(reply.content, items, evidence) if focused
+            stage = 'revision' if issues is not None else 'verification'
+            parsed = (workflow_analysis.validate(reply.content, evidence, stage, items) if numbered
+                      else paper_reading.validate_verification(reply.content, items, evidence) if focused
                       else verification.validate_revision(reply.content, items, evidence) if issues is not None
                       else verification.validate(reply.content, items, evidence))
             phase_output = {'items': [item.model_dump(mode='json') for item in parsed],

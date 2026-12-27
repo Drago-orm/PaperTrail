@@ -29,11 +29,13 @@ def seed(client, settings):
         assert response.status_code == 200, f'{title}: upload HTTP {response.status_code}'
         return response.json()['document']
 
-    new = upload('new.pdf', [[(40, 735, 'New PDF text')]], {
+    new = upload('new.pdf', [[(40, 735, text)] for text in ('New PDF text', 'Middle page', 'Final page')], {
         'Title': 'Smoke New Paper', 'Author': 'Mina Chen', 'Keywords': 'catalog; evidence',
     })
     paper = db.create_paper(settings.db_path, Paper(title='Smoke Old Paper'))
-    old = upload('old.pdf', [[(40, 740, 'Legacy PDF text')], [(40, 735, 'Second page proof')]], {
+    old = upload('old.pdf', [[(40, 740, 'Legacy PDF text'), (40, 710, 'Abstract'),
+                              (40, 690, 'We compared two'), (40, 674, 'models, with 1.5 times the data.')],
+                             [(40, 735, 'Second page proof')]], {
         'Title': 'Embedded Old Title', 'Author': 'Ada Huang', 'Keywords': 'legacy; searchable',
     }, paper.id)
     missing = upload('missing.pdf', [[(40, 735, 'This synthetic file will be removed')]])
@@ -54,7 +56,7 @@ def complete_metadata(_settings, _prompt, user):
     time.sleep(1)
     values = {'authors': ([AUTHOR], AUTHOR), 'keywords': (['citations', 'peer review'], KEYWORDS)}
     return Completion(json.dumps({'items': [
-        {'field': field, 'values': values[field][0], 'evidence': values[field][1]} for field in data['fields']
+        {'field': field, 'values': values[field][0], 'evidence': values[field][1]} for field in data['fields'] if field in values
     ]}), None, 1)
 
 

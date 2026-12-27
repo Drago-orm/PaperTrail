@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Reader from './Reader'
+import { replaceHash } from './navigation'
 import ExportActions from './ExportActions'
 import PaperIdeaGenerator from './PaperIdeaGenerator'
 import { errorMessage, onPaperDeleted, post, request, result, type Evidence } from './libraryApi'
@@ -50,6 +51,7 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
   },[active,q,filter,refresh])
   function apply(value:Idea, history:Idea[]){
     setSelected(value);setVersions(history);setStatus(value.status)
+    if (location.hash.split('/')[0] === '#ideas') replaceHash('#ideas/'+value.id)
     const {question, hypothesis, derivation, difference, innovation} = value
     setForm({question, hypothesis, derivation, difference, innovation})
     setChecked([...new Set(value.sources.filter(s=>s.note_id && s.item_id).map(sourceKey))]);setPinned(value.sources);setDirty(false);setReader(null)
@@ -61,7 +63,7 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
     try{const [a,b]=await Promise.all([request('/api/ideas/'+id),request('/api/ideas/'+id+'/versions')]);if(sequence===openSequence.current)apply(idea(a),ideas(b))}
     catch(e){if(sequence===openSequence.current)setError(errorMessage(e))}finally{if(sequence===openSequence.current)setBusy(false)}
   }
-  useEffect(()=>{if(active && targetId)void open(targetId)},[active,targetId])
+  useEffect(()=>{if(active && targetId && targetId!==selected?.id)void open(targetId)},[active,targetId])
   useEffect(()=>{
     if(!active || !selected)return
     let alive=true
@@ -103,6 +105,7 @@ export default function Ideas({ targetId, active }: { targetId: string; active: 
         <h2>我的 Idea</h2>
         <button className="primary" disabled={busy} onClick={()=>{
           if (dirty && !window.confirm('放弃当前未保存编辑？')) return
+          replaceHash('#ideas')
           setSelected(null); setVersions([]); setForm(blank()); setDirty(false); setStatus('draft')
           setPinned([]); setChecked([]); setReader(null); setError(''); setNotice('')
           document.getElementById('idea-question')?.focus()

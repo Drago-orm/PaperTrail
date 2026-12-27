@@ -24,8 +24,10 @@ export default function ResearchAssistant({items,active,targetId}: {items:Paper[
         || typeof source.physical_page!=='number' || typeof source.document_id!=='string') throw Error('引文格式异常')
       const paper = papers.find(p=>p.id===source.paper_id && p.documents.some(doc=>doc.id===source.document_id))
       if (!paper) throw Error('引文超出当前文献范围，请刷新后再试')
+      const params = new URLSearchParams({doc:source.document_id, evidence:source.id})
+      if (typeof source.end_id === 'string') params.set('end', source.end_id)
       return {id:source.id, text:source.text, physical_page:source.physical_page, title:source.paper+' · '+titleOf(paper),
-        href:'#workbench/'+paper.id+'?'+new URLSearchParams({doc:source.document_id,evidence:source.id})}
+        href:'#workbench/'+paper.id+'?'+params}
     })
     return {answer:data.answer,sources}
   }

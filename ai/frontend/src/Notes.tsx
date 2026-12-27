@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { errorMessage, post, request, type Result } from './libraryApi'
 import { fields, kinds, note, origins, parseNotes, parseRun, statuses, type Note } from './researchApi'
 import { inProgress, useRun } from './useRun'
@@ -7,8 +7,8 @@ import { ArticleIdeaDescription, ResearchInputs, RunStatus, VerificationSummary 
 
 const actions = { reading: '精读', workflow: '完整流程', idea: '文章 Idea' }
 
-export default function Notes({ documentId, onEvidence, extraction, extractionError, extractionBusy, onReextract }: {
-  documentId: string; onEvidence: (id: string) => void; extraction: Result | null
+export default function Notes({ visible, documentId, onEvidence, extraction, extractionError, extractionBusy, onReextract }: {
+  visible: boolean; documentId: string; onEvidence: (id: string) => void; extraction: Result | null
   extractionError: string; extractionBusy: boolean; onReextract: () => Promise<void>
 }) {
   const [versions, setVersions] = useState<Note[]>([])
@@ -36,7 +36,22 @@ export default function Notes({ documentId, onEvidence, extraction, extractionEr
   })
   const cannotRun = !hasEvidence || loading || busy || running
   const documentPath = '/api/documents/' + documentId
+  // Follow the latest version unless the reader is editing or reviewing a historical one.
+  const acceptVersions = useEffectEvent((saved: Note[]) => {
+    if (!dirty && (!activeId || activeId === versions[0]?.id)) setActiveId(saved[0]?.id ?? '')
+    setVersions(saved)
+  })
+  const refreshOnFocus = useEffectEvent(() => {
+    if (!busy && !running && !loading) setRefresh(n => n + 1)
+  })
   useEffect(() => {
+    if (!visible) return
+    const focus = () => refreshOnFocus()
+    window.addEventListener('focus', focus)
+    return () => window.removeEventListener('focus', focus)
+  }, [visible])
+  useEffect(() => {
+    if (!visible) return
     let alive = true
     setLoading(true); setError('')
     void Promise.all([request(`/api/documents/${documentId}/notes`), request(`/api/documents/${documentId}/reading-runs`)])
@@ -44,10 +59,10 @@ export default function Notes({ documentId, onEvidence, extraction, extractionEr
         const saved = parseNotes(rawNotes)
         if (!Array.isArray(rawRuns)) throw new Error('任务列表格式无效')
         const runs = rawRuns.map(parseRun)
-        if (alive) { setVersions(saved); setActiveId(id => id || saved[0]?.id || ''); restore(runs[0] ?? null) }
+        if (alive) { acceptVersions(saved); restore(runs[0] ?? null) }
       }).catch(e => { if (alive) setError(errorMessage(e)) }).finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [documentId, refresh])
+  }, [visible, documentId, refresh])
   useEffect(() => {
     if (active && editorId.current !== active.id) {
       setDraft(Object.fromEntries([...active.items, ...active.writing_items].map(i => [i.id, i.content]))); setDirty(false); editorId.current = active.id
@@ -133,7 +148,8 @@ export default function Notes({ documentId, onEvidence, extraction, extractionEr
         {active.verification_run_id && <p>此版本含真实 API 核查记录；自动判断须由用户确认。</p>}
         <label><input aria-label="允许定向返工" type="checkbox" checked={revise && !active.is_user_edited} disabled={active.is_user_edited} onChange={e => setRevise(e.target.checked)} />问题条目最多定向返工一次</label>
         <p>{active.is_user_edited ? '人工修订只核查，不自动改写。' : '核查重新读取原文；返工后只复查问题条目。'} 最多六次 API 请求，结果保存新版本；缺失或不确定项继续显示。</p>
-        {active !== versions[0] && <p className="configuration-warning">请切换到最新笔记版本后再核查。</p>}
+        {active !== versions[0] && <p className="configuration-warning">当前显示 v{active.version}，最新为 v{versions[0].version}。请切换到最新笔记版本后再核查。
+          <button onClick={() => selectVersion(versions[0].id)}>查看最新版本</button></p>}
         <button disabled={cannotRun || dirty || active !== versions[0]} onClick={() => void verify()}>核查此版本（真实 API）</button>
         {dirty && <p>请先保存修改，再核查当前内容。</p>}
       </>}

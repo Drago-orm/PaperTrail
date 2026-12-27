@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { highlightBox } from './coordinates'
-import { errorMessage, type Evidence } from './libraryApi'
+import { errorMessage } from './libraryApi'
+import type { Selection } from './evidence'
 import Bilingual from './Bilingual'
 import { useReadingDay } from './useReadingDay'
 
-export default function Reader({ documentId, selected: supplied, fitWidth = false }: { documentId: string; selected: Evidence | null; fitWidth?: boolean }) {
+export default function Reader({ documentId, selected: supplied, fitWidth = false }: { documentId: string; selected: Selection | null; fitWidth?: boolean }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [location, setLocation] = useState({ page: supplied?.physical_page ?? 1, selected: supplied })
   const [pageDraft, setPageDraft] = useState<string | null>(null)
@@ -33,7 +34,7 @@ export default function Reader({ documentId, selected: supplied, fitWidth = fals
     scrollArea.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }
 
-  function openEvidence(block: Evidence) {
+  function openEvidence(block: Selection) {
     setPageDraft(null)
     setLocation({ page: block.physical_page, selected: block })
   }
@@ -102,13 +103,20 @@ export default function Reader({ documentId, selected: supplied, fitWidth = fals
           if (Math.abs(selected.page_width - base.width) > 1 || Math.abs(selected.page_height - base.height) > 1) {
             throw new Error('证据页面尺寸与原文不一致，未显示高亮')
           }
-          const box = highlightBox(selected.bbox, base, viewport)
-          const marker = document.createElement('div')
-          marker.className = 'evidence-highlight'; marker.dataset.evidenceId = selected.id
-          Object.assign(marker.style, Object.fromEntries(Object.entries(box).map(([key, value]) => [key, `${value}px`])))
-          host.append(marker)
+          const ctx = canvas.getContext('2d')!
+          for (const {line, from, to} of selected.spans ?? [{line: selected, from: 0, to: selected.text.length}]) {
+            const [x, y, right, bottom] = line.bbox
+            // Approximate a partial line within its original PDF coordinates, before rotation.
+            const at = (i: number) => x + (right - x) * ctx.measureText(line.text.slice(0, i)).width / ctx.measureText(line.text).width
+            const bounds = from || to < line.text.length ? [at(from), y, at(to), bottom] : line.bbox
+            const box = highlightBox(bounds, base, viewport)
+            const marker = document.createElement('div')
+            marker.className = 'evidence-highlight'; marker.dataset.evidenceId = line.id
+            Object.assign(marker.style, Object.fromEntries(Object.entries(box).map(([key, value]) => [key, `${value}px`])))
+            host.append(marker)
+          }
           const visible = scroller.getBoundingClientRect()
-          const target = marker.getBoundingClientRect()
+          const target = host.querySelector('.evidence-highlight')!.getBoundingClientRect()
           // Seek within the PDF only; keep the evidence and notes in view.
           scroller.scrollBy({
             top: target.top - visible.top - Math.max(8, (scroller.clientHeight - target.height) / 2),

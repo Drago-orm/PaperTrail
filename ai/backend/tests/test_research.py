@@ -8,6 +8,7 @@ from app.agents.client import Completion
 from app.config import Settings
 from app.main import create_app
 from test_dedup import body, compare, merge, upload
+from test_pdf_import import make_pdf
 
 
 @pytest.fixture
@@ -84,6 +85,51 @@ def test_multi_document_answer_validates_evidence(library, monkeypatch):
     assert ask().status_code == 503
     citations.clear()
     assert '不足' in ask().json()['answer']
+
+
+def test_method_search_and_overlong_verified_citation_list(library, monkeypatch):
+    client, *_ = library
+    ids = []
+    for name in ('Transformer', 'Random Forest'):
+        lines = ['Introduction', 'Motivation.', '3. Methods', 'We use a', name + ' model.']
+        lines += [f'Our algorithm uses {i} layers.' for i in range(2, 9)]
+        lines += ['References', 'Unrelated method methods model approach proposed architecture.']
+        pdf = make_pdf([[(40, 750-i*20, line) for i, line in enumerate(lines)]])
+        doc = client.post('/api/documents', files={'file': (name+'.pdf', pdf)}).json()['document']
+        ids.append(doc['paper_id'])
+    query = dict(paper_ids=ids, question='这些论文的主要研究方法有哪些异同？')
+    path = '/api/research/questions'
+    local = client.post(path, json={**query, 'search_only': True}).json()['sources']
+    assert {s['text'] for s in local} == {'We use a Transformer model.', 'We use a Random Forest model.'}
+    assert all(s['end_id'] != s['id'] for s in local)
+    citations = list(range(1, 14))
+    def respond(settings, prompt, user):
+        lines = json.loads(user)['lines']
+        assert len(lines) == 16 and 'Unrelated' not in str(lines)
+        return Completion(json.dumps(dict(answer='Methods compared', citations=citations)), None, 1)
+    monkeypatch.setattr(assistant, 'complete', respond)
+    reply = client.post(path, json=query).json()
+    assert len(reply['sources']) == 6 and {s['paper_id'] for s in reply['sources']} == set(ids)
+    citations.append(999)
+    assert client.post(path, json=query).status_code == 503
+
+
+def test_method_headings_and_reference_only_fallback():
+    def extract(*texts):
+        return assistant.method_passages([dict(id=i, physical_page=1, text=t) for i, t in enumerate(texts)])
+    assert not extract('Introduction', 'Unrelated.', '参考文献', 'Our method uses classifiers.')
+    assert extract('2. 研究方法', '采用随机森林', '进行分类。', '参考文献')[0][1]['text'] == '采用随机森林进行分类。'
+    assert extract('Abstract', 'We propose a new classifier.', 'Bibliography')[0][1]['text'] == 'We propose a new classifier.'
+
+
+def test_legacy_method_quotes_only_restore_matching_spaces():
+    from io import BytesIO
+    from app.services.pdf_text import restore_spaces
+    text = 'Our framework uses a retrieval algorithm.'
+    original = text.replace(' ', '')
+    rows = [dict(physical_page=1, text=value) for value in (original, original+'x')]
+    restore_spaces(BytesIO(make_pdf([[(40, 700, text)]])), rows)
+    assert rows[0]['text'] == text and rows[1]['text'] == original+'x'
 
 
 def test_library_sampling_limit_and_unrelated_query(library, monkeypatch):

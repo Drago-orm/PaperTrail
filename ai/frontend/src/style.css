@@ -39,7 +39,7 @@ svg:not(.brand-mark, .empty-library svg) {
 .workspace { display: flex; min-height: 100vh; }
 .sidebar {
   position: sticky; top: 0; z-index: 2; align-self: flex-start;
-  width: clamp(188px, 16vw, 224px); height: 100dvh; overflow-y: auto;
+  width: clamp(188px, 16vw, 224px); height: 100dvh; overflow-y: auto; scrollbar-width: none;
   padding: 32px 18px 22px; flex: none;
   border-right: 1px solid var(--border); background: white;
   display: flex; flex-direction: column;
@@ -189,6 +189,12 @@ input[type=checkbox] { accent-color: var(--accent); margin: 0 7px 0 0; vertical-
 .run-node { border-left: 3px solid var(--reading); }
 .run-node.succeeded { border-color: var(--read); }
 .run-node.failed { border-color: #b55849; }
+
+@media (min-width: 761px) and (max-height: 720px) {
+  .sidebar { padding-block: 16px; }
+  .workspace-nav { margin-block: 20px; gap: 3px; }
+  .nav-link { padding-block: clamp(4px, 1.2dvh, 9px); }
+}
 
 @media (max-width: 760px) {
   .workspace { flex-direction: column; }

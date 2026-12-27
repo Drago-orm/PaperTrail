@@ -286,3 +286,49 @@ def test_bad_writing_is_rejected_without_losing_reading(tmp_path, monkeypatch, d
         result = wait_run(client, start(client, did)['id'])
         assert result['status'] == 'failed' and result['output']['nodes']['writing']['status'] == 'failed'
         assert len(list_notes(settings, did)) == 1 and not list_notes(settings, did)[0].writing_items
+
+
+@pytest.mark.parametrize('role', ['reading', 'writing'])
+def test_compact_workflow_lines_and_missing_fields(tmp_path, role):
+    from app.agents import workflow_analysis
+    settings = configure(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        did = upload(client)
+        evidence = retrieve(settings.db_path, UUID(did), '', '')
+    fields = reading.FIELDS if role == 'reading' else writing.FIELDS
+    data = dict.fromkeys(fields)
+    data[fields[0]] = {'content': '有原文依据', 'lines': [1]}
+    result = workflow_analysis.validate(json.dumps(data), evidence, role)
+    assert [i.field for i in result] == list(fields)
+    assert result[0].verification_status == 'unchecked'
+    assert result[0].evidence_ids == [evidence[0].id]
+    assert result[0].quotes[0].text == evidence[0].text
+    assert all(i.content == '未报告' and i.verification_status == 'not_reported'
+               and not i.quotes and not i.evidence_ids for i in result[1:])
+    for lines in ([], [True], [1, 1], [0], [-1], [len(evidence)+1]):
+        data[fields[0]]['lines'] = lines
+        with pytest.raises(ValueError):
+            workflow_analysis.validate(json.dumps(data), evidence, role)
+    data.pop(fields[0])
+    with pytest.raises(ValueError):
+        workflow_analysis.validate(json.dumps(data), evidence, role)
+
+
+def test_numbered_verification_and_revision_preserve_identity(tmp_path):
+    from app.agents import workflow_analysis
+    from app.schemas import AnalysisItem
+    settings = configure(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        did = upload(client)
+        evidence = retrieve(settings.db_path, UUID(did))
+    items = [AnalysisItem(field='method', content='原始方法', content_type='author_statement')]
+    check = {'status': 'supported', 'reason': '对应第一条原文', 'lines': [1]}
+    validate = workflow_analysis.validate
+    verdict, = validate(json.dumps({'1': check}), evidence, 'verification', items)
+    assert verdict.item_id == items[0].id and verdict.quotes[0].text == evidence[0].text
+    for invalid in ({}, {'2': check}, {'1': {**check, 'lines': []}}, {'1': {**check, 'lines': [0]}}):
+        with pytest.raises(ValueError):
+            validate(json.dumps(invalid), evidence, 'verification', items)
+    result, = validate(json.dumps({'1': {'content':'更具体的方法', 'lines':[1]}}), evidence, 'revision', items)
+    assert result.id == items[0].id and result.field == items[0].field
+    assert result.verification_status == 'unchecked' and result.evidence_ids == [evidence[0].id]

@@ -177,6 +177,26 @@ try {
   await wait(todayCount + "==='1'", 'reading count did not survive reload')
   operation = 'M02 GET ' + path
   await choose('Smoke New Paper', fixtures.new.id)
+  await wait(status + "==='reading'", 'multi-page paper should start in progress')
+  await call('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await evaluate(`(() => {
+    const field = document.querySelector('.reading-source .pdf-page-nav input')
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'3')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  })()`)
+  await evaluate("document.querySelector('.reading-source .pdf-page-nav input').blur()")
+  await wait("document.querySelector('.reading-source .pdf-page-nav button:last-child').disabled", 'page number did not commit')
+  await call('Emulation.setFocusEmulationEnabled', { enabled: false })
+  await wait(status + "==='read'", 'jump from first to last page did not mark as read')
+  await click('上一页', '.reading-source .pdf-page-nav')
+  await wait("document.querySelector('.reading-source .pdf-page-nav input').valueAsNumber===2", 'return to middle page failed')
+  assert.equal(await evaluate(status), 'read')
+  assert.equal((await http(backend, '/api/papers?title=Smoke+New+Paper'))[0].reading_status, 'read')
+  await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 600, deviceScaleFactor: 1, mobile: false })
+  await wait(`(() => { const s=document.querySelector('.sidebar')
+    return getComputedStyle(s).scrollbarWidth==='none' && s.scrollHeight<=s.clientHeight })()`, 'sidebar overflow at 600px')
+  await call('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false })
   assert.equal(await text('authors'), 'Mina Chen')
   assert.equal(await text('keywords'), 'catalog\nevidence')
   await click(localButton, '.reading-metadata')
@@ -206,6 +226,7 @@ try {
   assert.equal(await text('title'), 'Smoke Old Paper')
   assert.equal(await text('authors'), 'Manual Draft')
   assert.equal(await text('keywords'), 'legacy\nsearchable')
+  assert.equal(await text('abstract'), 'We compared two models, with 1.5 times the data.')
   const filtered = '/api/papers?title=Smoke+Old+Paper&keyword=searchable'
   assert.deepEqual(await http(frontend, filtered), [])
   operation = 'M02 PATCH /api/papers/' + fixtures.old.paper_id
@@ -244,7 +265,7 @@ try {
   assert.equal(await text('authors'), 'Manual During AI')
   assert.equal(await text('keywords'), '')
   assert.ok(await evaluate(`[...document.querySelectorAll('.reading-metadata p')].some(p=>p.querySelector('q')?.textContent==='Alice Chen'&&p.querySelector('button').disabled)`))
-  assert.deepEqual(JSON.parse(calls()[1].postData).fields, ['authors','keywords'])
+  assert.deepEqual(JSON.parse(calls()[1].postData).fields, ['authors','keywords','abstract'])
   await evaluate(`[...document.querySelectorAll('.reading-metadata p')].find(p=>p.querySelector('q')?.textContent.includes('Keywords:')).querySelector('button').click()`)
   assert.equal(await text('keywords'), 'citations\npeer review')
   assert.deepEqual(await http(backend, '/api/papers?title=Smoke+AI+Paper&keyword=citations'), [])
@@ -265,6 +286,9 @@ try {
   await evaluate(`document.querySelector('.reading-metadata').open=false`)
   const nav = '.reading-source .pdf-page-nav'
   await wait(`document.querySelector('${nav} input')?.valueAsNumber===1&&!document.querySelector('${nav} input').disabled`, 'reader never became ready')
+  await evaluate(`[...document.querySelectorAll('.evidence-list button')].find(b=>b.textContent.endsWith('We compared two models,')).click()`)
+  await wait("document.querySelectorAll('.reading-source .evidence-highlight').length===2", 'cross-line highlight missing')
+  assert.ok(await evaluate("[...document.querySelectorAll('.evidence-list button')].some(b=>b.textContent.endsWith('with 1.5 times the data.'))"))
   assert.equal(await evaluate(`document.querySelector('${nav} button').disabled`), true)
   const jump = async () => {
     await evaluate(`document.querySelector('.evidence-list button[data-evidence-id="${second.id}"]').click()`)
@@ -357,6 +381,9 @@ try {
   await wait("document.querySelectorAll('.calendar a').length===182", 'calendar missing')
   await evaluate("document.querySelector('.calendar a:last-child').click()")
   await wait("location.hash.startsWith('#library?read_on=') && document.querySelectorAll('.library-paper-list li').length>0", 'day filter failed')
+  await wait("document.querySelector('.applied-filters button')", 'missing date chip')
+  await evaluate("document.querySelector('.applied-filters button').click()")
+  await wait("location.hash==='#library' && !document.querySelector('.applied-filters')", 'stale filter link')
   await evaluate("location.hash='graph/" + fixtures.old.paper_id + "'")
   await wait("document.querySelector('.map-node.center')?.textContent.includes('Smoke Old Paper')", 'graph focus missing')
   await evaluate("document.querySelector('.graph-actions a:last-child').click()")
@@ -379,6 +406,27 @@ try {
   await evaluate('history.back()')
   await wait("location.hash.startsWith('#assistant/') && document.querySelectorAll('.global-source').length===2", 'conversation lost')
   console.log('R01 dashboard, graph, private search, scoped question, citation and return passed')
+
+  operation = 'I01 Idea version links'
+  await evaluate("location.hash='ideas'")
+  await wait("document.querySelectorAll('.idea-fields textarea').length===5", 'idea form missing')
+  async function fillIdea(selector, value) {
+    await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(value)});
+      e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+  }
+  for (const key of ['question','hypothesis','derivation','difference','innovation']) {
+    await fillIdea('#idea-' + key, 'test ' + key)
+  }
+  await click('保存 Idea', '.idea-editor')
+  await wait("location.hash.startsWith('#ideas/') && document.querySelector('[aria-label=Idea版本]')", 'first save link missing')
+  const initialLink = await evaluate('location.hash')
+  await fillIdea('#idea-innovation', 'revised innovation')
+  await click('保存新版本', '.idea-editor')
+  await wait(`location.hash!==${JSON.stringify(initialLink)} && location.hash==='#ideas/'+document.querySelector('[aria-label=Idea版本]').value`, 'version link not updated')
+  await call('Page.reload', {ignoreCache:true})
+  await wait("document.querySelector('#idea-innovation')?.value==='revised innovation'", 'reload opened previous idea version')
+  console.log('I01 create, revise and reload the latest Idea passed')
 } catch (error) {
   console.error(operation + ': ' + error.message)
   process.exitCode = 1
